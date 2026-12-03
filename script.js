@@ -278,7 +278,8 @@ let GOOGLE_SHEETS_CONFIG = {
     sheetName: localStorage.getItem('googleSheetName') || 'STOCK COUNT',
     apiKey: localStorage.getItem('googleApiKey') || '',
     // For write access, we'll use Google Apps Script Web App
-    webAppUrl: localStorage.getItem('googleWebAppUrl') || ''
+    // Defaults to the live Apps Script web app so fresh browsers/origins work; a URL saved in Settings overrides it
+    webAppUrl: localStorage.getItem('googleWebAppUrl') || 'https://script.google.com/macros/s/AKfycbzg9p0y97cBGrd0DuD5SShk5f6AL7gClq7xRvM05gCc0oDYzTKuYD2mfKC6Jop5EBCm/exec'
 };
 
 // Global variables
@@ -1440,7 +1441,7 @@ async function waitForDailyParchiAppendBeforeDownload(timeoutMs = PARCHI_APPEND_
 // Load app configuration from Google Sheets
 async function loadAppConfigFromCloud() {
     // First check if we have a webAppUrl in localStorage to bootstrap
-    const bootstrapUrl = localStorage.getItem('googleWebAppUrl');
+    const bootstrapUrl = localStorage.getItem('googleWebAppUrl') || GOOGLE_SHEETS_CONFIG.webAppUrl;
     if (!bootstrapUrl) {
         console.log('No Google Sheets URL configured, skipping cloud config load');
         return;

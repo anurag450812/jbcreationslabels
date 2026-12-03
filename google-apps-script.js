@@ -2140,48 +2140,44 @@ function appendDailyParchiSkuPrintsInternal(pairs, useYesterdayDate, deferFlush)
  */
 function handleWriteOrdersAndGetStockAnalysis(data) {
   try {
-    var skus = data.skus || [];
-    var waitTimeSeconds = data.waitTimeSeconds || 3;
-    
-    if (!Array.isArray(skus) || skus.length === 0) {
-      return jsonResponse({
-        success: false,
-        message: 'No SKUs provided'
-      });
-    }
-    
+    var skus = Array.isArray(data.skus) ? data.skus : [];
+    var waitTimeSeconds = (typeof data.waitTimeSeconds === 'number') ? data.waitTimeSeconds : 3;
     var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-    var ordersSheet = spreadsheet.getSheetByName('ORDERS');
-    
-    if (!ordersSheet) {
-      return jsonResponse({
-        success: false,
-        message: 'ORDERS sheet not found'
-      });
+
+    if (skus.length > 0) {
+      var ordersSheet = spreadsheet.getSheetByName('ORDERS');
+      if (!ordersSheet) {
+        return jsonResponse({
+          success: false,
+          message: 'ORDERS sheet not found'
+        });
+      }
+
+      // 1. Clear existing data in ORDERS!A2:A
+      var lastRow = ordersSheet.getLastRow();
+      if (lastRow >= 2) {
+        ordersSheet.getRange(2, 1, lastRow - 1, 1).clearContent();
+        Logger.log('Cleared ORDERS!A2:A' + lastRow);
+      }
+
+      // 2. Write new SKUs starting at A2
+      var skuRows = skus.map(function(sku) { return [String(sku).trim()]; });
+      ordersSheet.getRange(2, 1, skuRows.length, 1).setValues(skuRows);
+
+      // 3. Resize sheet to remove extra rows (avoid ghost rows)
+      var desiredRows = 1 + skuRows.length; // Header + data
+      if (ordersSheet.getMaxRows() > desiredRows) {
+        ordersSheet.deleteRows(desiredRows + 1, ordersSheet.getMaxRows() - desiredRows);
+      }
+
+      Logger.log('Wrote ' + skuRows.length + ' SKUs to ORDERS!A2:A');
+
+      // 4. Flush and wait for STOCK ANALYSIS pivot to recalculate
+      SpreadsheetApp.flush();
+      if (waitTimeSeconds > 0) {
+        Utilities.sleep(waitTimeSeconds * 1000);
+      }
     }
-    
-    // 1. Clear existing data in ORDERS!A2:A
-    var lastRow = ordersSheet.getLastRow();
-    if (lastRow >= 2) {
-      ordersSheet.getRange(2, 1, lastRow - 1, 1).clearContent();
-      Logger.log('Cleared ORDERS!A2:A' + lastRow);
-    }
-    
-    // 2. Write new SKUs starting at A2
-    var skuRows = skus.map(function(sku) { return [String(sku).trim()]; });
-    ordersSheet.getRange(2, 1, skuRows.length, 1).setValues(skuRows);
-    
-    // 3. Resize sheet to remove extra rows (avoid ghost rows)
-    var desiredRows = 1 + skuRows.length; // Header + data
-    if (ordersSheet.getMaxRows() > desiredRows) {
-      ordersSheet.deleteRows(desiredRows + 1, ordersSheet.getMaxRows() - desiredRows);
-    }
-    
-    Logger.log('Wrote ' + skuRows.length + ' SKUs to ORDERS!A2:A');
-    
-    // 4. Flush and wait for STOCK ANALYSIS pivot to recalculate
-    SpreadsheetApp.flush();
-    Utilities.sleep(waitTimeSeconds * 1000);
     
     // 5. Read STOCK ANALYSIS!C:D and filter non-stock SKUs
     var stockAnalysisSheet = spreadsheet.getSheetByName('STOCK ANALYSIS');
