@@ -755,6 +755,9 @@
                                 </div>
                                 <div class="sku-drive-topbar-actions">
                                     <span class="sku-drive-action-status" id="skuDriveActionStatus" role="status"></span>
+                                    <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveCopyBtn" title="Copy selected cards (Ctrl+C)">Copy</button>
+                                    <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDrivePasteBtn" title="Paste copies (Ctrl+V)">Paste</button>
+                                    <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveFullscreenBtn" hidden>Full Screen</button>
                                     <button type="button" class="sku-drive-btn sku-drive-btn-primary" id="skuDriveDownloadMergedBtn">Download Merged PDF</button>
                                 </div>
                             </div>
@@ -768,8 +771,12 @@
                                     <div class="sku-drive-pane-actions">
                                         <button type="button" class="sku-drive-mode-toggle" id="skuDriveShowAllBtn" aria-pressed="false">All</button>
                                         <button type="button" class="sku-drive-mode-toggle" id="skuDriveSingleModeBtn" aria-pressed="false">Single</button>
+                                        <button type="button" class="sku-drive-collapse-btn" id="skuDriveCollapseGroupingBtn" aria-label="Collapse grouping" title="Collapse grouping">‹</button>
                                     </div>
                                 </div>
+                                <button type="button" class="sku-drive-grouping-rail" id="skuDriveExpandGroupingBtn" aria-label="Expand grouping" title="Expand grouping" hidden>
+                                    <span>Grouping</span>
+                                </button>
                                 <div class="sku-drive-prefix-row" id="skuDrivePrefixRow"></div>
                                 <div class="sku-drive-subgroup-wrap" id="skuDriveSubgroupWrap"></div>
                             </section>
@@ -790,9 +797,17 @@
                             </section>
 
                             <section class="sku-drive-pane sku-drive-move-pane" id="skuDriveMovePanel">
+                                <div class="sku-drive-drop-resize" id="skuDriveDropResize" role="separator" aria-orientation="vertical" aria-label="Resize dropped folder panel"></div>
                                 <div class="sku-drive-move-zone" id="skuDriveMoveZoneInner">
+                                    <div class="sku-drive-drop-header">
+                                        <p class="sku-drive-drop-title" id="skuDriveDroppedTitle">Dropped folder (0)</p>
+                                        <div class="sku-drive-drop-header-actions">
+                                            <button type="button" class="sku-drive-undo-btn" id="skuDriveUndoBtn" hidden>Undo last</button>
+                                            <button type="button" class="sku-drive-drop-open-btn" id="skuDriveDroppedOpenBtn" aria-pressed="false" title="Open dropped folder">Open</button>
+                                        </div>
+                                    </div>
                                     <p id="skuDriveMovePrompt">Drag a PDF card here.</p>
-                                    <div class="sku-drive-recent-moves" id="skuDriveRecentMoves" hidden></div>
+                                    <div class="sku-drive-dropped-view" id="skuDriveDroppedView" tabindex="0" hidden></div>
                                 </div>
                             </section>
                         </div>

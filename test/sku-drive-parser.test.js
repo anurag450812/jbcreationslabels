@@ -334,4 +334,100 @@ test('skuDriveParsePdfName sends malformed names to unclassified', () => {
     assert.strictEqual(skuDriveParsePdfName('jb - fr - pr03.pdf').classification, 'unclassified');
 });
 
+function loadSkuDriveNamedFunctions(names) {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'script.js'), 'utf8');
+    const sources = names.map(name => {
+        const marker = `function ${name}(`;
+        const startIndex = source.indexOf(marker);
+
+        if (startIndex === -1) {
+            throw new Error(`${name} was not found in script.js`);
+        }
+
+        const nextFunctionIndex = source.indexOf('\nfunction ', startIndex + marker.length);
+        return source.slice(startIndex, nextFunctionIndex === -1 ? source.length : nextFunctionIndex);
+    });
+
+    const factory = new Function(`${sources.join('\n')}\nreturn { ${names.join(', ')} };`);
+    return factory();
+}
+
+const skuDriveHelpers = loadSkuDriveNamedFunctions([
+    'skuDrivePickCopiesToMove',
+    'skuDriveNormalizeSkuKey',
+    'skuDriveGetNextCopyIndexBySku',
+    'skuDriveComputePasteCopies'
+]);
+
+test('skuDrivePickCopiesToMove moves one copy per stacked card when Match is on', () => {
+    const cards = [
+        { id: 'a', copies: [{ key: 'a1' }, { key: 'a2' }, { key: 'a3' }] },
+        { id: 'b', copies: [{ key: 'b1' }] }
+    ];
+
+    assert.deepStrictEqual(
+        skuDriveHelpers.skuDrivePickCopiesToMove(cards, true).sort(),
+        ['a3', 'b1']
+    );
+});
+
+test('skuDrivePickCopiesToMove moves every copy when Match is off', () => {
+    const cards = [
+        { id: 'a', copies: [{ key: 'a1' }, { key: 'a2' }, { key: 'a3' }] },
+        { id: 'b', copies: [{ key: 'b1' }] }
+    ];
+
+    assert.deepStrictEqual(
+        skuDriveHelpers.skuDrivePickCopiesToMove(cards, false).sort(),
+        ['a1', 'a2', 'a3', 'b1']
+    );
+});
+
+test('skuDriveGetNextCopyIndexBySku continues per-SKU copy numbering', () => {
+    const nextIndexes = skuDriveHelpers.skuDriveGetNextCopyIndexBySku([
+        { sku: 'JB-HR40', copyIndex: 1 },
+        { sku: 'jb-hr40', copyIndex: 3 },
+        { sku: 'JB-BD96', copyIndex: 2 }
+    ]);
+
+    assert.strictEqual(nextIndexes.hr40, 3);
+    assert.strictEqual(nextIndexes.bd96, 2);
+});
+
+test('skuDriveComputePasteCopies repeats clipboard counts on every paste', () => {
+    const nextIndexes = skuDriveHelpers.skuDriveGetNextCopyIndexBySku([
+        { sku: 'JB-HR40', copyIndex: 5 }
+    ]);
+    const clipboard = [
+        { sku: 'JB-HR40', fileId: 'pdf-a', fileName: 'jb-hr40.pdf', count: 5 }
+    ];
+
+    const firstPaste = skuDriveHelpers.skuDriveComputePasteCopies(clipboard, nextIndexes);
+    assert.strictEqual(firstPaste.length, 5);
+    assert.deepStrictEqual(firstPaste.map(copy => copy.copyIndex), [6, 7, 8, 9, 10]);
+    assert.strictEqual(nextIndexes.hr40, 10);
+
+    const secondPaste = skuDriveHelpers.skuDriveComputePasteCopies(clipboard, nextIndexes);
+    assert.strictEqual(secondPaste.length, 5);
+    assert.deepStrictEqual(secondPaste.map(copy => copy.copyIndex), [11, 12, 13, 14, 15]);
+    assert.strictEqual(nextIndexes.hr40, 15);
+});
+
+test('skuDriveComputePasteCopies handles individual cards and multiple SKUs', () => {
+    const nextIndexes = skuDriveHelpers.skuDriveGetNextCopyIndexBySku([
+        { sku: 'jb-hr40', copyIndex: 2 },
+        { sku: 'jb-bd96', copyIndex: 1 }
+    ]);
+    const clipboard = [
+        { sku: 'JB-HR40', fileId: 'pdf-a', fileName: 'jb-hr40.pdf', count: 1 },
+        { sku: 'JB-BD96', fileId: 'pdf-b', fileName: 'jb-bd96.pdf', count: 3 }
+    ];
+
+    const pasted = skuDriveHelpers.skuDriveComputePasteCopies(clipboard, nextIndexes);
+
+    assert.strictEqual(pasted.length, 4);
+    assert.deepStrictEqual(pasted.filter(copy => copy.sku === 'JB-HR40').map(copy => copy.copyIndex), [3]);
+    assert.deepStrictEqual(pasted.filter(copy => copy.sku === 'JB-BD96').map(copy => copy.copyIndex), [2, 3, 4]);
+});
+
 console.log(`\n${passed} tests passed\n`);
