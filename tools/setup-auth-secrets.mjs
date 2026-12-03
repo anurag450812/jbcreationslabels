@@ -40,16 +40,22 @@ function netlify(args) {
   }
 }
 function setEnv(key, value) {
-  let err = netlify(["env:set", key, value, "--secret", "--context", "production", "--scope", "functions", "--force"]);
-  if (err) {
-    console.log(`(secret/scoped set not available: ${err.split("\n").pop()}) – falling back to plain env var`);
-    err = netlify(["env:set", key, value, "--force"]);
-  }
+  // Plain site env var (all contexts/scopes). Stored only on Netlify, never in
+  // the repo. (`--secret` prompts interactively on this CLI and silently fails.)
+  const err = netlify(["env:set", key, value, "--force"]);
   if (err) { console.error(`✘ Failed to set ${key}:\n${err}`); process.exit(1); }
-  console.log(`✔ ${key} set in Netlify`);
+}
+function envKeys() {
+  const out = execFileSync(process.execPath, [cliJs, "env:list", "--json", "--context", "production"], { stdio: ["ignore", "pipe", "ignore"] });
+  return Object.keys(JSON.parse(String(out)));
 }
 setEnv("AUTH_TOTP_SECRET", totp);
 setEnv("AUTH_COOKIE_SECRET", cookie);
+const keys = envKeys();
+for (const k of ["AUTH_TOTP_SECRET", "AUTH_COOKIE_SECRET"]) {
+  if (!keys.includes(k)) { console.error(`✘ ${k} did not land in Netlify env vars`); process.exit(1); }
+  console.log(`✔ ${k} set in Netlify (verified)`);
+}
 
 const uri = `otpauth://totp/JB%20Creations:Website?secret=${totp}&issuer=JB%20Creations&algorithm=SHA1&digits=6&period=30`;
 const png = join(tmpdir(), "jb-auth-qr.png");
