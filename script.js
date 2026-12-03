@@ -9957,12 +9957,136 @@ async function sendFbfSkuToDailyParchi(automatic = false, precomputed = null) {
     }
 }
 
-// ============================================
-// SKU DRIVE AUTOMATION (Browser-Compatible)
-// New tab: SKU to PDF (Drive)
-// ============================================
-
 const SKU_DRIVE_TEST_FOLDER_ID = '1LcyWvc48OMt1AdNXNsNiQ_O9yjD1DdGU';
+const SKU_DRIVE_UNCLASSIFIED_PREFIX = '__unclassified__';
+const SKU_DRIVE_MOVE_MIME_TYPE = 'application/x-sku-drive-copies';
+const SKU_DRIVE_MIN_SCALE = 0.4;
+const SKU_DRIVE_MAX_GRID_SCALE = 1.6;
+const SKU_DRIVE_MAX_NAME_SCALE = 2;
+const SKU_DRIVE_MIN_OVERLAY_SCALE = 1;
+const SKU_DRIVE_MAX_OVERLAY_SCALE = 4;
+const SKU_DRIVE_SCALE_STEP = 0.1;
+const SKU_DRIVE_OVERLAY_STEP = 0.25;
+const SKU_DRIVE_STORAGE_PREFIX = 'skuDrive:';
+const skuDriveCollator = new Intl.Collator(undefined, {
+    numeric: true,
+    sensitivity: 'base'
+});
+
+function skuDriveClamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+}
+
+function skuDriveReadStoredNumber(key, fallback, min, max) {
+    try {
+        const rawValue = localStorage.getItem(SKU_DRIVE_STORAGE_PREFIX + key);
+        if (rawValue === null || rawValue === '') return fallback;
+
+        const parsedValue = Number(rawValue);
+        return Number.isFinite(parsedValue) ? skuDriveClamp(parsedValue, min, max) : fallback;
+    } catch (error) {
+        return fallback;
+    }
+}
+
+function skuDriveReadStoredBoolean(key) {
+    try {
+        return localStorage.getItem(SKU_DRIVE_STORAGE_PREFIX + key) === 'true';
+    } catch (error) {
+        return false;
+    }
+}
+
+function skuDriveStore(key, value) {
+    try {
+        localStorage.setItem(SKU_DRIVE_STORAGE_PREFIX + key, String(value));
+    } catch (error) {
+        console.warn('Could not save SKU Drive setting:', key, error);
+    }
+}
+
+function skuDriveParsePdfName(name) {
+    function stripTrailingCopySuffix(baseName) {
+        return baseName.replace(/\s-\sCopy(?:\s\(\d+\))?$/i, '').trim();
+    }
+
+    function findLastTightHyphenIndex(value) {
+        let lastTightHyphenIndex = -1;
+
+        for (let index = 1; index < value.length - 1; index += 1) {
+            if (value[index] !== '-') continue;
+            if (/\s/.test(value[index - 1]) || /\s/.test(value[index + 1])) continue;
+            lastTightHyphenIndex = index;
+        }
+
+        return lastTightHyphenIndex;
+    }
+
+    const baseName = stripTrailingCopySuffix(String(name || '').replace(/\.pdf$/i, '').trim());
+    const lastHyphenIndex = findLastTightHyphenIndex(baseName);
+
+    if (lastHyphenIndex <= 0 || lastHyphenIndex >= baseName.length - 1) {
+        return {
+            prefix: null,
+            subgroup: null,
+            classification: 'unclassified',
+            reason: 'Missing a usable suffix after the last hyphen without spaces.'
+        };
+    }
+
+    const rawPrefix = baseName.slice(0, lastHyphenIndex).trim();
+    const rawSuffix = baseName.slice(lastHyphenIndex + 1).trim();
+    const subgroupMatch = rawSuffix.match(/^([a-zA-Z]{2})/);
+
+    if (!rawPrefix || !subgroupMatch) {
+        return {
+            prefix: null,
+            subgroup: null,
+            classification: 'unclassified',
+            reason: 'Expected two letters after the last hyphen without spaces.'
+        };
+    }
+
+    return {
+        prefix: rawPrefix.toLowerCase(),
+        subgroup: subgroupMatch[1].toLowerCase(),
+        classification: 'grouped'
+    };
+}
+
+function skuDriveNormalizeDisplayStem(stem) {
+    const cleanedStem = String(stem || '')
+        .replace(/jb-/giu, '')
+        .replace(/\bcopy\b/giu, ' ')
+        .replace(/\(\s*\)/gu, '')
+        .replace(/\s*-\s*/gu, '-')
+        .replace(/-{2,}/gu, '-')
+        .replace(/_{2,}/gu, '_')
+        .replace(/\s{2,}/gu, ' ')
+        .replace(/^[\s._-]+|[\s._-]+$/gu, '')
+        .trim();
+
+    return cleanedStem || String(stem || '').trim();
+}
+
+function skuDriveFormatDisplayBaseName(baseName) {
+    return skuDriveNormalizeDisplayStem(baseName);
+}
+
+function skuDriveFormatDisplayFileName(fileName) {
+    const trimmedFileName = String(fileName || '').trim();
+    const extensionIndex = trimmedFileName.lastIndexOf('.');
+
+    if (extensionIndex <= 0) return skuDriveNormalizeDisplayStem(trimmedFileName);
+
+    const stem = trimmedFileName.slice(0, extensionIndex);
+    const extension = trimmedFileName.slice(extensionIndex);
+    return `${skuDriveNormalizeDisplayStem(stem)}${extension}`;
+}
+
+function skuDriveBaseName(fileName) {
+    return String(fileName || '').replace(/\.pdf$/i, '');
+}
 
 const skuDriveState = {
     uploadedFiles: [],
@@ -9976,13 +10100,29 @@ const skuDriveState = {
     drivePdfs: [],
     expandedPdfs: [],
     missingSkus: [],
-    viewMode: 'expanded',
     driveFolderId: SKU_DRIVE_TEST_FOLDER_ID,
     thumbCache: new Map(),
     thumbUrlCache: new Map(),
     thumbRequests: new Map(),
     pdfBytesCache: new Map(),
-    running: false
+    parsedNameCache: new Map(),
+    running: false,
+    actionsBusy: false,
+    copyCounter: 0,
+    zoom: skuDriveReadStoredNumber('zoom', 1, SKU_DRIVE_MIN_SCALE, SKU_DRIVE_MAX_GRID_SCALE),
+    nameScale: skuDriveReadStoredNumber('nameScale', 1, SKU_DRIVE_MIN_SCALE, SKU_DRIVE_MAX_NAME_SCALE),
+    overlayCountScale: skuDriveReadStoredNumber('overlayCountScale', 2, SKU_DRIVE_MIN_OVERLAY_SCALE, SKU_DRIVE_MAX_OVERLAY_SCALE),
+    singleSubgroupMode: skuDriveReadStoredBoolean('singleMode'),
+    showAllFiles: skuDriveReadStoredBoolean('showAll'),
+    groupMatchingFiles: skuDriveReadStoredBoolean('match'),
+    selectedPrefix: null,
+    selectedSubgroups: [],
+    focusedSubgroup: null,
+    selectedCardIds: new Set(),
+    movedCopyKeys: new Set(),
+    moveBatches: [],
+    currentCards: [],
+    cardElements: new Map()
 };
 
 const skuDriveFileInput = document.getElementById('skuDriveFileInput');
@@ -9996,13 +10136,30 @@ const skuDriveCounts = document.getElementById('skuDriveCounts');
 const skuDriveMissingSkus = document.getElementById('skuDriveMissingSkus');
 const skuDriveResults = document.getElementById('skuDriveResults');
 const skuDrivePdfGrid = document.getElementById('skuDrivePdfGrid');
-const skuDriveToggleViewBtn = document.getElementById('skuDriveToggleViewBtn');
 const skuDriveDownloadMergedBtn = document.getElementById('skuDriveDownloadMergedBtn');
-const skuDriveDownloadZipBtn = document.getElementById('skuDriveDownloadZipBtn');
-const skuDrivePrintBtn = document.getElementById('skuDrivePrintBtn');
 const skuDriveActionStatus = document.getElementById('skuDriveActionStatus');
-
-let skuDriveJsZipPromise = null;
+const skuDriveGroupBrowser = document.getElementById('skuDriveGroupBrowser');
+const skuDrivePrefixRow = document.getElementById('skuDrivePrefixRow');
+const skuDriveSubgroupWrap = document.getElementById('skuDriveSubgroupWrap');
+const skuDriveShowAllBtn = document.getElementById('skuDriveShowAllBtn');
+const skuDriveSingleModeBtn = document.getElementById('skuDriveSingleModeBtn');
+const skuDriveFileHeading = document.getElementById('skuDriveFileHeading');
+const skuDriveFileSecondary = document.getElementById('skuDriveFileSecondary');
+const skuDriveMatchBtn = document.getElementById('skuDriveMatchBtn');
+const skuDriveSelectionCount = document.getElementById('skuDriveSelectionCount');
+const skuDriveMovePanel = document.getElementById('skuDriveMovePanel');
+const skuDriveMoveZoneInner = document.getElementById('skuDriveMoveZoneInner');
+const skuDriveMovePrompt = document.getElementById('skuDriveMovePrompt');
+const skuDriveRecentMoves = document.getElementById('skuDriveRecentMoves');
+const skuDriveZoomOutBtn = document.getElementById('skuDriveZoomOutBtn');
+const skuDriveZoomInBtn = document.getElementById('skuDriveZoomInBtn');
+const skuDriveZoomValue = document.getElementById('skuDriveZoomValue');
+const skuDriveNameOutBtn = document.getElementById('skuDriveNameOutBtn');
+const skuDriveNameInBtn = document.getElementById('skuDriveNameInBtn');
+const skuDriveNameValue = document.getElementById('skuDriveNameValue');
+const skuDriveOverlaySlider = document.getElementById('skuDriveOverlaySlider');
+const skuDriveOverlayValue = document.getElementById('skuDriveOverlayValue');
+const skuDriveMeta = document.getElementById('skuDriveMeta');
 
 function skuDriveSetStatus(text, isError = false) {
     if (!skuDriveStatus) return;
@@ -10023,18 +10180,12 @@ function skuDriveSetRunning(running) {
         skuDriveProcessBtn.disabled = !!running || skuDriveState.uploadedFiles.length === 0;
     }
     if (skuDriveLoadFromSheetBtn) skuDriveLoadFromSheetBtn.disabled = !!running;
+    updateSkuDriveTopbar();
 }
 
 function skuDriveSetActionsBusy(busy) {
-    const buttons = [
-        skuDriveDownloadMergedBtn,
-        skuDriveDownloadZipBtn,
-        skuDrivePrintBtn,
-        skuDriveToggleViewBtn
-    ];
-    buttons.forEach(button => {
-        if (button) button.disabled = !!busy;
-    });
+    skuDriveState.actionsBusy = !!busy;
+    updateSkuDriveTopbar();
 }
 
 function skuDriveDateStamp() {
@@ -10058,7 +10209,1082 @@ function skuDriveNormalizeSku(sku) {
     return String(sku || '').toLowerCase().replace(/\s+/g, '').replace(/^jb-/, '');
 }
 
-// Upload
+function skuDriveGetParsedName(fileName) {
+    const cacheKey = String(fileName || '');
+    if (skuDriveState.parsedNameCache.has(cacheKey)) {
+        return skuDriveState.parsedNameCache.get(cacheKey);
+    }
+
+    const parsed = skuDriveParsePdfName(cacheKey);
+    skuDriveState.parsedNameCache.set(cacheKey, parsed);
+    return parsed;
+}
+
+function skuDriveGetQueueCopies() {
+    return skuDriveState.expandedPdfs.filter(copy => !skuDriveState.movedCopyKeys.has(copy.key));
+}
+
+function skuDriveSortCopies(copies) {
+    return copies.slice().sort((left, right) => {
+        const nameCompare = skuDriveCollator.compare(skuDriveBaseName(left.fileName), skuDriveBaseName(right.fileName));
+        if (nameCompare !== 0) return nameCompare;
+
+        const skuCompare = skuDriveCollator.compare(String(left.sku || ''), String(right.sku || ''));
+        if (skuCompare !== 0) return skuCompare;
+
+        return Number(left.copyIndex || 0) - Number(right.copyIndex || 0);
+    });
+}
+
+function skuDriveBuildGroups(copies) {
+    const prefixMap = new Map();
+    const unclassified = [];
+
+    for (const copy of copies) {
+        const parsed = skuDriveGetParsedName(copy.fileName);
+
+        if (parsed.classification !== 'grouped' || !parsed.prefix || !parsed.subgroup) {
+            unclassified.push(copy);
+            continue;
+        }
+
+        let subgroupMap = prefixMap.get(parsed.prefix);
+        if (!subgroupMap) {
+            subgroupMap = new Map();
+            prefixMap.set(parsed.prefix, subgroupMap);
+        }
+
+        const bucket = subgroupMap.get(parsed.subgroup) || [];
+        bucket.push(copy);
+        subgroupMap.set(parsed.subgroup, bucket);
+    }
+
+    const prefixes = [...prefixMap.entries()]
+        .sort(([leftPrefix], [rightPrefix]) => skuDriveCollator.compare(leftPrefix, rightPrefix))
+        .map(([prefix, subgroupMap]) => {
+            const subgroups = [...subgroupMap.entries()]
+                .sort(([leftSubgroup], [rightSubgroup]) => skuDriveCollator.compare(leftSubgroup, rightSubgroup))
+                .map(([subgroup, files]) => ({
+                    subgroup,
+                    files: skuDriveSortCopies(files)
+                }));
+
+            return {
+                prefix,
+                fileCount: subgroups.reduce((total, subgroup) => total + subgroup.files.length, 0),
+                subgroups
+            };
+        });
+
+    return {
+        prefixes,
+        unclassified: skuDriveSortCopies(unclassified)
+    };
+}
+
+function skuDriveGetActivePrefixGroup(groups) {
+    if (!groups || !skuDriveState.selectedPrefix || skuDriveState.selectedPrefix === SKU_DRIVE_UNCLASSIFIED_PREFIX) {
+        return null;
+    }
+
+    return groups.prefixes.find(group => group.prefix === skuDriveState.selectedPrefix) || null;
+}
+
+function skuDriveGetSortedSubgroupNames(prefixGroup) {
+    if (!prefixGroup) return [];
+
+    return prefixGroup.subgroups
+        .map(group => group.subgroup)
+        .sort((left, right) => skuDriveCollator.compare(left, right));
+}
+
+function skuDriveGetVisibleCopies(groups) {
+    const allCopies = skuDriveGetQueueCopies();
+
+    if (skuDriveState.showAllFiles) {
+        return skuDriveSortCopies(allCopies);
+    }
+
+    if (skuDriveState.selectedPrefix === SKU_DRIVE_UNCLASSIFIED_PREFIX) {
+        return groups.unclassified.slice();
+    }
+
+    const activePrefix = skuDriveGetActivePrefixGroup(groups);
+    if (!activePrefix) return [];
+
+    const subgroupNames = activePrefix.subgroups.map(group => group.subgroup);
+    const allSelected = subgroupNames.length > 0
+        && subgroupNames.every(subgroup => skuDriveState.selectedSubgroups.includes(subgroup));
+
+    if (allSelected && skuDriveState.focusedSubgroup) {
+        const focusedGroup = activePrefix.subgroups.find(group => group.subgroup === skuDriveState.focusedSubgroup);
+        if (focusedGroup) return focusedGroup.files.slice();
+    }
+
+    return skuDriveSortCopies(
+        activePrefix.subgroups
+            .filter(group => skuDriveState.selectedSubgroups.includes(group.subgroup))
+            .flatMap(group => group.files)
+    );
+}
+
+function skuDriveApplyDefaultSelection() {
+    const groups = skuDriveBuildGroups(skuDriveGetQueueCopies());
+    const firstPrefix = groups.prefixes[0] || null;
+
+    if (firstPrefix) {
+        const subgroupNames = skuDriveGetSortedSubgroupNames(firstPrefix);
+        skuDriveState.selectedPrefix = firstPrefix.prefix;
+        skuDriveState.selectedSubgroups = skuDriveState.singleSubgroupMode
+            ? subgroupNames.slice(0, 1)
+            : subgroupNames;
+    } else if (groups.unclassified.length > 0) {
+        skuDriveState.selectedPrefix = SKU_DRIVE_UNCLASSIFIED_PREFIX;
+        skuDriveState.selectedSubgroups = [];
+    } else {
+        skuDriveState.selectedPrefix = null;
+        skuDriveState.selectedSubgroups = [];
+    }
+
+    skuDriveState.focusedSubgroup = null;
+    skuDriveState.selectedCardIds.clear();
+}
+
+function skuDriveEnsureSelectionValid() {
+    const groups = skuDriveBuildGroups(skuDriveGetQueueCopies());
+    const activePrefix = skuDriveGetActivePrefixGroup(groups);
+    const prefixExists = skuDriveState.selectedPrefix === SKU_DRIVE_UNCLASSIFIED_PREFIX
+        ? groups.unclassified.length > 0
+        : !!activePrefix;
+
+    if (!prefixExists) {
+        const firstPrefix = groups.prefixes[0] || null;
+
+        if (firstPrefix) {
+            const subgroupNames = skuDriveGetSortedSubgroupNames(firstPrefix);
+            skuDriveState.selectedPrefix = firstPrefix.prefix;
+            skuDriveState.selectedSubgroups = skuDriveState.singleSubgroupMode
+                ? subgroupNames.slice(0, 1)
+                : subgroupNames;
+        } else if (groups.unclassified.length > 0) {
+            skuDriveState.selectedPrefix = SKU_DRIVE_UNCLASSIFIED_PREFIX;
+            skuDriveState.selectedSubgroups = [];
+        } else {
+            skuDriveState.selectedPrefix = null;
+            skuDriveState.selectedSubgroups = [];
+        }
+
+        skuDriveState.focusedSubgroup = null;
+        return;
+    }
+
+    if (!activePrefix) {
+        skuDriveState.focusedSubgroup = null;
+        return;
+    }
+
+    const subgroupNames = skuDriveGetSortedSubgroupNames(activePrefix);
+    skuDriveState.selectedSubgroups = skuDriveState.selectedSubgroups
+        .filter(subgroup => subgroupNames.includes(subgroup));
+
+    if (skuDriveState.focusedSubgroup && !subgroupNames.includes(skuDriveState.focusedSubgroup)) {
+        skuDriveState.focusedSubgroup = null;
+    }
+}
+
+function skuDrivePersistViewSettings() {
+    skuDriveStore('zoom', skuDriveState.zoom);
+    skuDriveStore('nameScale', skuDriveState.nameScale);
+    skuDriveStore('overlayCountScale', skuDriveState.overlayCountScale);
+    skuDriveStore('singleMode', skuDriveState.singleSubgroupMode);
+    skuDriveStore('showAll', skuDriveState.showAllFiles);
+    skuDriveStore('match', skuDriveState.groupMatchingFiles);
+}
+
+function skuDriveSetShowAllFiles(value) {
+    skuDriveState.showAllFiles = !!value;
+    skuDrivePersistViewSettings();
+}
+
+function skuDriveSetSingleSubgroupMode(value) {
+    skuDriveState.singleSubgroupMode = !!value;
+
+    if (skuDriveState.singleSubgroupMode && skuDriveState.selectedSubgroups.length > 1) {
+        skuDriveState.selectedSubgroups = skuDriveState.selectedSubgroups.slice(0, 1);
+    }
+
+    skuDrivePersistViewSettings();
+}
+
+function skuDriveChangeZoom(delta) {
+    skuDriveState.zoom = skuDriveClamp(
+        Number((skuDriveState.zoom + delta).toFixed(2)),
+        SKU_DRIVE_MIN_SCALE,
+        SKU_DRIVE_MAX_GRID_SCALE
+    );
+    skuDrivePersistViewSettings();
+    applySkuDriveGridStyle();
+    updateSkuDriveTopbar();
+}
+
+function skuDriveChangeNameScale(delta) {
+    skuDriveState.nameScale = skuDriveClamp(
+        Number((skuDriveState.nameScale + delta).toFixed(2)),
+        SKU_DRIVE_MIN_SCALE,
+        SKU_DRIVE_MAX_NAME_SCALE
+    );
+    skuDrivePersistViewSettings();
+    applySkuDriveGridStyle();
+    updateSkuDriveTopbar();
+}
+
+function skuDriveChangeOverlayScale(value) {
+    skuDriveState.overlayCountScale = skuDriveClamp(
+        Number(Number(value).toFixed(2)),
+        SKU_DRIVE_MIN_OVERLAY_SCALE,
+        SKU_DRIVE_MAX_OVERLAY_SCALE
+    );
+    skuDrivePersistViewSettings();
+    applySkuDriveGridStyle();
+    updateSkuDriveTopbar();
+}
+
+function applySkuDriveGridStyle() {
+    if (!skuDrivePdfGrid) return;
+
+    const combinedNameScale = Number((skuDriveState.zoom * skuDriveState.nameScale).toFixed(2));
+    skuDrivePdfGrid.style.setProperty('--card-scale', String(skuDriveState.zoom));
+    skuDrivePdfGrid.style.setProperty('--name-scale', String(skuDriveState.nameScale));
+    skuDrivePdfGrid.style.setProperty('--combined-name-scale', String(combinedNameScale));
+    skuDrivePdfGrid.style.setProperty('--overlay-count-scale', String(skuDriveState.overlayCountScale));
+}
+
+function updateSkuDriveTopbar() {
+    const queueCount = skuDriveGetQueueCopies().length;
+    const zoomPercent = Math.round(skuDriveState.zoom * 100);
+    const namePercent = Math.round(skuDriveState.nameScale * 100);
+    const overlayPercent = Math.round(skuDriveState.overlayCountScale * 100);
+
+    if (skuDriveZoomValue) skuDriveZoomValue.textContent = `${zoomPercent}%`;
+    if (skuDriveNameValue) skuDriveNameValue.textContent = `${namePercent}%`;
+    if (skuDriveOverlayValue) skuDriveOverlayValue.textContent = `${overlayPercent}%`;
+
+    if (skuDriveZoomOutBtn) skuDriveZoomOutBtn.disabled = skuDriveState.zoom <= SKU_DRIVE_MIN_SCALE;
+    if (skuDriveZoomInBtn) skuDriveZoomInBtn.disabled = skuDriveState.zoom >= SKU_DRIVE_MAX_GRID_SCALE;
+    if (skuDriveNameOutBtn) skuDriveNameOutBtn.disabled = skuDriveState.nameScale <= SKU_DRIVE_MIN_SCALE;
+    if (skuDriveNameInBtn) skuDriveNameInBtn.disabled = skuDriveState.nameScale >= SKU_DRIVE_MAX_NAME_SCALE;
+    if (skuDriveOverlaySlider) skuDriveOverlaySlider.value = String(skuDriveState.overlayCountScale);
+    if (skuDriveDownloadMergedBtn) skuDriveDownloadMergedBtn.disabled = skuDriveState.actionsBusy || queueCount === 0;
+
+    if (!skuDriveMeta) return;
+
+    skuDriveMeta.innerHTML = '';
+    const pills = [
+        `${queueCount} cop${queueCount === 1 ? 'y' : 'ies'}`,
+        skuDriveState.showAllFiles
+            ? 'All files'
+            : skuDriveState.selectedPrefix === SKU_DRIVE_UNCLASSIFIED_PREFIX
+                ? 'unclassified'
+                : skuDriveState.selectedPrefix || 'No group'
+    ];
+
+    if (skuDriveState.groupMatchingFiles) pills.push('Matched thumbnails');
+
+    pills.forEach((text, index) => {
+        const pill = document.createElement('span');
+        pill.className = index === 0 ? 'sku-drive-meta-pill' : 'sku-drive-meta-pill muted';
+        pill.textContent = text;
+        skuDriveMeta.appendChild(pill);
+    });
+}
+
+function skuDriveCreateChip(label, count, className, onClick) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    const text = document.createElement('span');
+    text.textContent = label;
+    const value = document.createElement('strong');
+    value.textContent = String(count);
+    button.append(text, value);
+    button.addEventListener('click', onClick);
+    return button;
+}
+
+function renderSkuDriveGroupBrowser() {
+    if (!skuDrivePrefixRow || !skuDriveSubgroupWrap) return;
+
+    const groups = skuDriveBuildGroups(skuDriveGetQueueCopies());
+    const activePrefix = skuDriveGetActivePrefixGroup(groups);
+
+    skuDrivePrefixRow.innerHTML = '';
+
+    groups.prefixes.forEach(group => {
+        const isActive = group.prefix === skuDriveState.selectedPrefix;
+        const className = isActive ? 'sku-drive-prefix-chip is-active' : 'sku-drive-prefix-chip';
+        skuDrivePrefixRow.appendChild(skuDriveCreateChip(
+            group.prefix,
+            group.fileCount,
+            className,
+            () => {
+                skuDriveSetShowAllFiles(false);
+                skuDriveState.selectedPrefix = group.prefix;
+                skuDriveState.focusedSubgroup = null;
+                const subgroupNames = skuDriveGetSortedSubgroupNames(group);
+                skuDriveState.selectedSubgroups = skuDriveState.singleSubgroupMode
+                    ? subgroupNames.slice(0, 1)
+                    : subgroupNames;
+                renderSkuDriveWorkspace();
+            }
+        ));
+    });
+
+    if (groups.unclassified.length > 0) {
+        const isActive = skuDriveState.selectedPrefix === SKU_DRIVE_UNCLASSIFIED_PREFIX;
+        const className = isActive ? 'sku-drive-prefix-chip is-active' : 'sku-drive-prefix-chip';
+        skuDrivePrefixRow.appendChild(skuDriveCreateChip(
+            'unclassified',
+            groups.unclassified.length,
+            className,
+            () => {
+                skuDriveSetShowAllFiles(false);
+                skuDriveState.selectedPrefix = SKU_DRIVE_UNCLASSIFIED_PREFIX;
+                skuDriveState.selectedSubgroups = [];
+                skuDriveState.focusedSubgroup = null;
+                renderSkuDriveWorkspace();
+            }
+        ));
+    }
+
+    skuDriveSubgroupWrap.innerHTML = '';
+    skuDriveSubgroupWrap.classList.toggle('is-empty', !activePrefix);
+
+    if (activePrefix) {
+        const subgroupHeader = document.createElement('div');
+        subgroupHeader.className = 'sku-drive-subgroup-header';
+
+        const heading = document.createElement('h3');
+        heading.textContent = activePrefix.prefix;
+
+        const selectAllLabel = document.createElement('label');
+        selectAllLabel.className = 'sku-drive-subgroup-select-all';
+
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        const subgroupNames = skuDriveGetSortedSubgroupNames(activePrefix);
+        const selectedCount = subgroupNames.filter(subgroup => skuDriveState.selectedSubgroups.includes(subgroup)).length;
+        const allSelected = subgroupNames.length > 0 && selectedCount === subgroupNames.length;
+        checkbox.checked = allSelected;
+        checkbox.indeterminate = selectedCount > 0 && !allSelected;
+        checkbox.disabled = subgroupNames.length === 0;
+        checkbox.setAttribute('aria-label', `Select all subgroups in ${activePrefix.prefix}`);
+        checkbox.addEventListener('change', () => skuDriveToggleAllSubgroups(subgroupNames));
+
+        const selectAllText = document.createElement('span');
+        selectAllText.textContent = 'Select all';
+        selectAllLabel.append(checkbox, selectAllText);
+
+        subgroupHeader.append(heading, selectAllLabel);
+        skuDriveSubgroupWrap.appendChild(subgroupHeader);
+
+        const subgroupRow = document.createElement('div');
+        subgroupRow.className = 'sku-drive-subgroup-row';
+
+        activePrefix.subgroups.forEach(group => {
+            const isSelected = skuDriveState.selectedSubgroups.includes(group.subgroup);
+            const isFocused = skuDriveState.focusedSubgroup === group.subgroup;
+            const className = isSelected
+                ? (isFocused ? 'sku-drive-subgroup-chip is-selected is-focused' : 'sku-drive-subgroup-chip is-selected')
+                : (isFocused ? 'sku-drive-subgroup-chip is-focused' : 'sku-drive-subgroup-chip');
+
+            subgroupRow.appendChild(skuDriveCreateChip(
+                group.subgroup,
+                group.files.length,
+                className,
+                () => skuDriveToggleSubgroup(group.subgroup)
+            ));
+        });
+
+        skuDriveSubgroupWrap.appendChild(subgroupRow);
+    } else if (skuDriveState.selectedPrefix === SKU_DRIVE_UNCLASSIFIED_PREFIX) {
+        const empty = document.createElement('p');
+        empty.textContent = 'Unclassified';
+        skuDriveSubgroupWrap.appendChild(empty);
+    } else {
+        const empty = document.createElement('p');
+        empty.textContent = 'No PDF copies loaded.';
+        skuDriveSubgroupWrap.appendChild(empty);
+    }
+
+    if (skuDriveShowAllBtn) {
+        skuDriveShowAllBtn.classList.toggle('is-active', skuDriveState.showAllFiles);
+        skuDriveShowAllBtn.setAttribute('aria-pressed', String(skuDriveState.showAllFiles));
+        skuDriveShowAllBtn.disabled = skuDriveGetQueueCopies().length === 0;
+    }
+
+    if (skuDriveSingleModeBtn) {
+        skuDriveSingleModeBtn.classList.toggle('is-active', skuDriveState.singleSubgroupMode);
+        skuDriveSingleModeBtn.setAttribute('aria-pressed', String(skuDriveState.singleSubgroupMode));
+    }
+}
+
+function skuDriveToggleSubgroup(subgroup) {
+    const groups = skuDriveBuildGroups(skuDriveGetQueueCopies());
+    const activePrefix = skuDriveGetActivePrefixGroup(groups);
+    if (!activePrefix) return;
+
+    const subgroupNames = skuDriveGetSortedSubgroupNames(activePrefix);
+    const allSelected = subgroupNames.length > 0
+        && subgroupNames.every(name => skuDriveState.selectedSubgroups.includes(name));
+
+    skuDriveSetShowAllFiles(false);
+
+    if (!skuDriveState.singleSubgroupMode && allSelected) {
+        skuDriveState.focusedSubgroup = skuDriveState.focusedSubgroup === subgroup ? null : subgroup;
+        renderSkuDriveWorkspace();
+        return;
+    }
+
+    skuDriveState.focusedSubgroup = null;
+
+    if (skuDriveState.singleSubgroupMode) {
+        skuDriveState.selectedSubgroups = skuDriveState.selectedSubgroups.includes(subgroup) ? [] : [subgroup];
+    } else if (skuDriveState.selectedSubgroups.includes(subgroup)) {
+        skuDriveState.selectedSubgroups = skuDriveState.selectedSubgroups
+            .filter(name => name !== subgroup);
+    } else {
+        skuDriveState.selectedSubgroups = [...skuDriveState.selectedSubgroups, subgroup]
+            .sort((left, right) => skuDriveCollator.compare(left, right));
+    }
+
+    renderSkuDriveWorkspace();
+}
+
+function skuDriveToggleAllSubgroups(subgroups) {
+    if (!subgroups || subgroups.length === 0) return;
+
+    skuDriveSetShowAllFiles(false);
+    skuDriveState.focusedSubgroup = null;
+
+    if (skuDriveState.singleSubgroupMode && subgroups.length > 1) {
+        skuDriveSetSingleSubgroupMode(false);
+    }
+
+    const sortedSubgroups = [...subgroups].sort((left, right) => skuDriveCollator.compare(left, right));
+    const allSelected = sortedSubgroups.every(subgroup => skuDriveState.selectedSubgroups.includes(subgroup));
+    skuDriveState.selectedSubgroups = allSelected ? [] : sortedSubgroups;
+    renderSkuDriveWorkspace();
+}
+
+function skuDriveBuildVisibleCards(visibleCopies) {
+    if (!skuDriveState.groupMatchingFiles) {
+        return visibleCopies.map(copy => ({
+            id: `copy:${copy.key}`,
+            copies: [copy],
+            primary: copy
+        }));
+    }
+
+    const cardMap = new Map();
+    const cards = [];
+
+    for (const copy of visibleCopies) {
+        const cardId = `match:${copy.fileId || copy.sku}`;
+        let card = cardMap.get(cardId);
+
+        if (!card) {
+            card = {
+                id: cardId,
+                copies: [],
+                primary: copy
+            };
+            cardMap.set(cardId, card);
+            cards.push(card);
+        }
+
+        card.copies.push(copy);
+    }
+
+    return cards;
+}
+
+function skuDriveCreateFileCard(card) {
+    const primaryCopy = card.primary;
+    const parsed = skuDriveGetParsedName(primaryCopy.fileName);
+    const label = skuDriveFormatDisplayBaseName(skuDriveBaseName(primaryCopy.fileName))
+        || skuDriveBaseName(primaryCopy.fileName);
+    const prefix = parsed.classification === 'grouped' ? parsed.prefix : null;
+
+    const cardElement = document.createElement('article');
+    cardElement.className = skuDriveState.selectedCardIds.has(card.id)
+        ? 'sku-drive-file-card is-selected'
+        : 'sku-drive-file-card';
+    cardElement.dataset.cardId = card.id;
+    cardElement.draggable = true;
+
+    const tone = skuDriveGetPrefixTone(prefix);
+    cardElement.style.setProperty('--prefix-card-background', tone.background);
+    cardElement.style.setProperty('--prefix-card-border', tone.border);
+    cardElement.style.setProperty('--prefix-card-meta', tone.meta);
+    cardElement.style.setProperty('--prefix-card-thumbnail', tone.thumbnail);
+
+    const title = card.copies.length > 1
+        ? `${label} (${card.copies.length} copies)`
+        : skuDriveFormatDisplayFileName(primaryCopy.fileName);
+
+    const thumbnailWrap = document.createElement('div');
+    thumbnailWrap.className = 'sku-drive-file-thumbnail-wrap';
+
+    const img = document.createElement('img');
+    img.className = 'sku-drive-thumb sku-drive-thumb-loading';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = label;
+    img.addEventListener('load', () => {
+        img.classList.remove('sku-drive-thumb-loading');
+        if (!skuDriveState.thumbCache.has(primaryCopy.fileId)) {
+            skuDriveState.thumbUrlCache.set(primaryCopy.fileId, img.currentSrc || img.src);
+        }
+    });
+    img.addEventListener('error', () => skuDriveHandleThumbnailError(img, primaryCopy.fileId, primaryCopy.sku));
+
+    const cachedUrl = skuDriveState.thumbCache.get(primaryCopy.fileId)
+        || skuDriveState.thumbUrlCache.get(primaryCopy.fileId);
+
+    if (cachedUrl) {
+        img.src = cachedUrl;
+    } else {
+        img.src = `https://drive.google.com/thumbnail?id=${encodeURIComponent(primaryCopy.fileId)}&sz=w300`;
+    }
+
+    thumbnailWrap.appendChild(img);
+
+    const placeholder = document.createElement('div');
+    placeholder.className = 'sku-drive-no-preview';
+    placeholder.textContent = `No preview\n${primaryCopy.sku}`;
+    placeholder.hidden = true;
+    thumbnailWrap.appendChild(placeholder);
+
+    if (skuDriveState.groupMatchingFiles && card.copies.length > 1) {
+        const stackCount = document.createElement('span');
+        stackCount.className = 'sku-drive-file-stack-count';
+        stackCount.textContent = String(card.copies.length);
+        thumbnailWrap.appendChild(stackCount);
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'sku-drive-file-meta';
+    const heading = document.createElement('h3');
+    heading.textContent = label;
+    heading.title = title;
+    meta.appendChild(heading);
+
+    cardElement.append(thumbnailWrap, meta);
+
+    cardElement.addEventListener('click', event => {
+        if (event.detail > 1) return;
+
+        if (event.ctrlKey || event.metaKey) {
+            if (skuDriveState.selectedCardIds.has(card.id)) {
+                skuDriveState.selectedCardIds.delete(card.id);
+            } else {
+                skuDriveState.selectedCardIds.add(card.id);
+            }
+        } else {
+            skuDriveState.selectedCardIds.clear();
+            skuDriveState.selectedCardIds.add(card.id);
+        }
+
+        skuDriveUpdateSelectionUi();
+    });
+
+    cardElement.addEventListener('dblclick', () => {
+        void openSkuDriveFullPreview(primaryCopy.fileId);
+    });
+
+    cardElement.addEventListener('dragstart', event => {
+        const selectedCards = skuDriveState.selectedCardIds.has(card.id)
+            ? skuDriveState.currentCards.filter(currentCard => skuDriveState.selectedCardIds.has(currentCard.id))
+            : [card];
+        const copyKeys = selectedCards.flatMap(currentCard => currentCard.copies.map(copy => copy.key));
+
+        if (copyKeys.length === 0) return;
+
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData(SKU_DRIVE_MOVE_MIME_TYPE, JSON.stringify(copyKeys));
+        event.dataTransfer.setData('text/plain', copyKeys[0]);
+        cardElement.classList.add('is-dragging');
+    });
+
+    cardElement.addEventListener('dragend', () => {
+        cardElement.classList.remove('is-dragging');
+    });
+
+    return cardElement;
+}
+
+const SKU_DRIVE_DEFAULT_PREFIX_TONE = {
+    background: 'rgba(247, 238, 225, 0.94)',
+    border: 'rgba(160, 122, 80, 0.16)',
+    meta: 'rgba(255, 255, 255, 0.5)',
+    thumbnail: 'linear-gradient(180deg, #f7e5d2 0%, #ecd6ba 100%)'
+};
+
+const SKU_DRIVE_PREFIX_TONE_OVERRIDES = {
+    jb: {
+        background: 'rgba(252, 226, 226, 0.96)',
+        border: 'rgba(208, 112, 112, 0.26)',
+        meta: 'rgba(255, 244, 244, 0.72)',
+        thumbnail: 'linear-gradient(180deg, #fde7e7 0%, #f4d0d0 100%)'
+    },
+    'jb-ch': {
+        background: 'rgba(228, 245, 226, 0.96)',
+        border: 'rgba(114, 168, 112, 0.24)',
+        meta: 'rgba(244, 252, 244, 0.74)',
+        thumbnail: 'linear-gradient(180deg, #ebf8e8 0%, #d4ebcf 100%)'
+    }
+};
+
+const SKU_DRIVE_PREFIX_TONES = [
+    {
+        background: 'rgba(240, 233, 253, 0.95)',
+        border: 'rgba(132, 118, 188, 0.22)',
+        meta: 'rgba(248, 245, 255, 0.72)',
+        thumbnail: 'linear-gradient(180deg, #f0ecfb 0%, #e1d9f3 100%)'
+    },
+    {
+        background: 'rgba(225, 241, 251, 0.95)',
+        border: 'rgba(104, 149, 186, 0.22)',
+        meta: 'rgba(242, 249, 255, 0.74)',
+        thumbnail: 'linear-gradient(180deg, #e8f4fb 0%, #d4e7f2 100%)'
+    },
+    {
+        background: 'rgba(253, 239, 219, 0.95)',
+        border: 'rgba(201, 150, 81, 0.22)',
+        meta: 'rgba(255, 247, 235, 0.74)',
+        thumbnail: 'linear-gradient(180deg, #faefd9 0%, #f0ddbb 100%)'
+    },
+    {
+        background: 'rgba(252, 231, 244, 0.95)',
+        border: 'rgba(189, 112, 157, 0.22)',
+        meta: 'rgba(255, 244, 250, 0.74)',
+        thumbnail: 'linear-gradient(180deg, #fce7f3 0%, #f4d5e7 100%)'
+    },
+    {
+        background: 'rgba(234, 246, 236, 0.95)',
+        border: 'rgba(116, 170, 124, 0.22)',
+        meta: 'rgba(245, 252, 246, 0.74)',
+        thumbnail: 'linear-gradient(180deg, #eaf7ea 0%, #d8ecd8 100%)'
+    },
+    {
+        background: 'rgba(247, 238, 225, 0.95)',
+        border: 'rgba(169, 129, 89, 0.22)',
+        meta: 'rgba(255, 249, 241, 0.74)',
+        thumbnail: 'linear-gradient(180deg, #f8efdf 0%, #ecdbc1 100%)'
+    }
+];
+
+function skuDriveNormalizePrefixKey(prefix) {
+    return (prefix || 'unclassified').toLowerCase().replace(/-+$/u, '');
+}
+
+function skuDriveHashPrefix(prefixKey) {
+    let hash = 0;
+
+    for (const character of prefixKey) {
+        hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+    }
+
+    return hash;
+}
+
+function skuDriveGetPrefixTone(prefix) {
+    const normalizedPrefix = skuDriveNormalizePrefixKey(prefix);
+    const overriddenTone = SKU_DRIVE_PREFIX_TONE_OVERRIDES[normalizedPrefix];
+
+    if (overriddenTone) return overriddenTone;
+
+    return SKU_DRIVE_PREFIX_TONES[skuDriveHashPrefix(normalizedPrefix) % SKU_DRIVE_PREFIX_TONES.length]
+        || SKU_DRIVE_DEFAULT_PREFIX_TONE;
+}
+
+function skuDriveUpdateSelectionUi() {
+    if (skuDriveSelectionCount) {
+        const selectedCount = skuDriveState.selectedCardIds.size;
+        skuDriveSelectionCount.textContent = selectedCount > 0 ? `${selectedCount} selected` : '';
+    }
+
+    skuDriveState.cardElements.forEach((element, cardId) => {
+        element.classList.toggle('is-selected', skuDriveState.selectedCardIds.has(cardId));
+    });
+}
+
+function skuDriveUpdateFileHeader(cards, visibleCopies) {
+    if (skuDriveFileHeading) {
+        skuDriveFileHeading.textContent = skuDriveState.groupMatchingFiles
+            ? `${cards.length} visible thumbnail${cards.length === 1 ? '' : 's'}`
+            : `${cards.length} visible PDF${cards.length === 1 ? '' : 's'}`;
+    }
+
+    if (skuDriveFileSecondary) {
+        const showSecondary = skuDriveState.groupMatchingFiles && cards.length !== visibleCopies.length;
+        skuDriveFileSecondary.hidden = !showSecondary;
+        skuDriveFileSecondary.textContent = showSecondary
+            ? `${visibleCopies.length} PDFs represented`
+            : '';
+    }
+
+    if (skuDriveMatchBtn) {
+        skuDriveMatchBtn.classList.toggle('is-active', skuDriveState.groupMatchingFiles);
+        skuDriveMatchBtn.setAttribute('aria-pressed', String(skuDriveState.groupMatchingFiles));
+        skuDriveMatchBtn.disabled = visibleCopies.length === 0;
+    }
+
+    if (skuDriveSelectionCount) {
+        const selectedCount = skuDriveState.selectedCardIds.size;
+        skuDriveSelectionCount.textContent = selectedCount > 0 ? `${selectedCount} selected` : '';
+    }
+}
+
+function renderPdfGrid() {
+    if (!skuDrivePdfGrid) return;
+
+    applySkuDriveGridStyle();
+
+    const groups = skuDriveBuildGroups(skuDriveGetQueueCopies());
+    const visibleCopies = skuDriveGetVisibleCopies(groups);
+    const cards = skuDriveBuildVisibleCards(visibleCopies);
+    const cardIds = new Set(cards.map(card => card.id));
+
+    skuDriveState.selectedCardIds.forEach(cardId => {
+        if (!cardIds.has(cardId)) skuDriveState.selectedCardIds.delete(cardId);
+    });
+
+    skuDriveState.currentCards = cards;
+    skuDriveState.cardElements = new Map();
+    skuDrivePdfGrid.innerHTML = '';
+
+    skuDriveUpdateFileHeader(cards, visibleCopies);
+
+    if (cards.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'sku-drive-empty';
+
+        if (skuDriveState.showAllFiles) {
+            empty.textContent = 'No PDF copies in the print queue.';
+        } else if (skuDriveState.selectedPrefix === SKU_DRIVE_UNCLASSIFIED_PREFIX) {
+            empty.textContent = 'No unclassified PDF copies.';
+        } else if (skuDriveState.selectedPrefix && skuDriveState.selectedSubgroups.length === 0) {
+            empty.textContent = 'Select one or more subgroups to see PDFs.';
+        } else {
+            empty.textContent = 'No PDFs match the current section selection.';
+        }
+
+        skuDrivePdfGrid.appendChild(empty);
+        return;
+    }
+
+    cards.forEach(card => {
+        const cardElement = skuDriveCreateFileCard(card);
+        skuDriveState.cardElements.set(card.id, cardElement);
+        skuDrivePdfGrid.appendChild(cardElement);
+    });
+}
+
+function getLocalSkuDrivePointerPosition(clientX, clientY) {
+    if (!skuDrivePdfGrid) return null;
+
+    const gridRect = skuDrivePdfGrid.getBoundingClientRect();
+    return {
+        x: clientX - gridRect.left + skuDrivePdfGrid.scrollLeft,
+        y: clientY - gridRect.top + skuDrivePdfGrid.scrollTop
+    };
+}
+
+function skuDriveHandleGridMouseDown(event) {
+    if (!skuDrivePdfGrid || event.button !== 0) return;
+    const eventTarget = event.target instanceof Element ? event.target : null;
+    if (eventTarget && eventTarget.closest('.sku-drive-file-card')) return;
+
+    const pointer = getLocalSkuDrivePointerPosition(event.clientX, event.clientY);
+    if (!pointer) return;
+
+    const additive = event.ctrlKey || event.metaKey;
+
+    if (!additive) {
+        skuDriveState.selectedCardIds.clear();
+        skuDriveUpdateSelectionUi();
+    }
+
+    const selectionBox = {
+        additive,
+        baseSelection: new Set(additive ? skuDriveState.selectedCardIds : []),
+        startX: pointer.x,
+        startY: pointer.y,
+        currentX: pointer.x,
+        currentY: pointer.y
+    };
+
+    const boxElement = document.createElement('div');
+    boxElement.className = 'sku-drive-selection-box';
+    skuDrivePdfGrid.appendChild(boxElement);
+
+    function updateSelectionBox() {
+        const left = Math.min(selectionBox.startX, selectionBox.currentX);
+        const top = Math.min(selectionBox.startY, selectionBox.currentY);
+        const width = Math.abs(selectionBox.currentX - selectionBox.startX);
+        const height = Math.abs(selectionBox.currentY - selectionBox.startY);
+        boxElement.style.left = `${left}px`;
+        boxElement.style.top = `${top}px`;
+        boxElement.style.width = `${width}px`;
+        boxElement.style.height = `${height}px`;
+    }
+
+    function updateSelectionFromBox() {
+        if (!skuDrivePdfGrid) return;
+
+        const gridRect = skuDrivePdfGrid.getBoundingClientRect();
+        const left = Math.min(selectionBox.startX, selectionBox.currentX);
+        const top = Math.min(selectionBox.startY, selectionBox.currentY);
+        const right = Math.max(selectionBox.startX, selectionBox.currentX);
+        const bottom = Math.max(selectionBox.startY, selectionBox.currentY);
+        const nextSelection = new Set(selectionBox.additive ? selectionBox.baseSelection : []);
+
+        skuDriveState.currentCards.forEach(card => {
+            const cardElement = skuDriveState.cardElements.get(card.id);
+            if (!cardElement) return;
+
+            const cardRect = cardElement.getBoundingClientRect();
+            const cardLeft = cardRect.left - gridRect.left + skuDrivePdfGrid.scrollLeft;
+            const cardTop = cardRect.top - gridRect.top + skuDrivePdfGrid.scrollTop;
+            const cardRight = cardLeft + cardRect.width;
+            const cardBottom = cardTop + cardRect.height;
+            const intersects = !(
+                right < cardLeft
+                || left > cardRight
+                || bottom < cardTop
+                || top > cardBottom
+            );
+
+            if (intersects) nextSelection.add(card.id);
+        });
+
+        skuDriveState.selectedCardIds = nextSelection;
+        skuDriveUpdateSelectionUi();
+    }
+
+    function handleMouseMove(moveEvent) {
+        const nextPointer = getLocalSkuDrivePointerPosition(moveEvent.clientX, moveEvent.clientY);
+        if (!nextPointer) return;
+
+        selectionBox.currentX = nextPointer.x;
+        selectionBox.currentY = nextPointer.y;
+        updateSelectionBox();
+        updateSelectionFromBox();
+    }
+
+    function handleMouseUp() {
+        window.removeEventListener('mousemove', handleMouseMove);
+        window.removeEventListener('mouseup', handleMouseUp);
+        boxElement.remove();
+    }
+
+    updateSelectionBox();
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    event.preventDefault();
+}
+
+function skuDriveMoveCopiesByKeys(copyKeys) {
+    const queueCopies = skuDriveGetQueueCopies();
+    const queueKeys = new Set(queueCopies.map(copy => copy.key));
+    const uniqueKeys = [...new Set((copyKeys || []).filter(key => queueKeys.has(key)))];
+
+    if (uniqueKeys.length === 0) return;
+
+    const labels = [];
+    const movedKeys = [];
+
+    uniqueKeys.forEach(key => {
+        const copy = queueCopies.find(item => item.key === key);
+        if (!copy) return;
+
+        skuDriveState.movedCopyKeys.add(key);
+        movedKeys.push(key);
+
+        const label = skuDriveFormatDisplayFileName(copy.fileName);
+        if (!labels.includes(label)) labels.push(label);
+    });
+
+    if (movedKeys.length === 0) return;
+
+    skuDriveState.moveBatches.push({ keys: movedKeys, labels });
+    skuDriveState.selectedCardIds.clear();
+    skuDriveEnsureSelectionValid();
+    renderSkuDriveWorkspace();
+}
+
+function skuDriveUndoLastMove() {
+    const lastBatch = skuDriveState.moveBatches.pop();
+    if (!lastBatch) return;
+
+    lastBatch.keys.forEach(key => skuDriveState.movedCopyKeys.delete(key));
+    skuDriveEnsureSelectionValid();
+    renderSkuDriveWorkspace();
+}
+
+function renderSkuDriveMoveZone() {
+    if (!skuDriveRecentMoves || !skuDriveMovePrompt) return;
+
+    skuDriveMovePrompt.textContent = 'Drag a PDF card here.';
+
+    const recentLabels = [];
+    for (let batchIndex = skuDriveState.moveBatches.length - 1; batchIndex >= 0 && recentLabels.length < 6; batchIndex -= 1) {
+        const batch = skuDriveState.moveBatches[batchIndex];
+        batch.labels.forEach(label => {
+            if (recentLabels.length < 6 && !recentLabels.includes(label)) recentLabels.push(label);
+        });
+    }
+
+    skuDriveRecentMoves.innerHTML = '';
+
+    if (recentLabels.length === 0) {
+        skuDriveRecentMoves.hidden = true;
+        return;
+    }
+
+    skuDriveRecentMoves.hidden = false;
+
+    const header = document.createElement('div');
+    header.className = 'sku-drive-recent-header';
+
+    const title = document.createElement('p');
+    title.className = 'sku-drive-recent-title';
+    title.textContent = 'Recently moved';
+
+    const undoButton = document.createElement('button');
+    undoButton.type = 'button';
+    undoButton.className = 'sku-drive-undo-btn';
+    undoButton.textContent = 'Undo last';
+    undoButton.addEventListener('click', skuDriveUndoLastMove);
+
+    header.append(title, undoButton);
+
+    const list = document.createElement('ul');
+    recentLabels.forEach(label => {
+        const item = document.createElement('li');
+        item.textContent = label;
+        list.appendChild(item);
+    });
+
+    skuDriveRecentMoves.append(header, list);
+}
+
+function skuDriveSetMoveZoneOver(isOver) {
+    if (skuDriveMovePanel) skuDriveMovePanel.classList.toggle('is-over', !!isOver);
+    if (skuDriveMoveZoneInner) skuDriveMoveZoneInner.classList.toggle('is-over', !!isOver);
+}
+
+function skuDriveWireMoveZone() {
+    if (!skuDriveMovePanel) return;
+
+    skuDriveMovePanel.addEventListener('dragenter', event => {
+        event.preventDefault();
+        skuDriveSetMoveZoneOver(true);
+    });
+
+    skuDriveMovePanel.addEventListener('dragover', event => {
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+        skuDriveSetMoveZoneOver(true);
+    });
+
+    skuDriveMovePanel.addEventListener('dragleave', event => {
+        if (skuDriveMovePanel.contains(event.relatedTarget)) return;
+        skuDriveSetMoveZoneOver(false);
+    });
+
+    skuDriveMovePanel.addEventListener('drop', event => {
+        event.preventDefault();
+        skuDriveSetMoveZoneOver(false);
+
+        let copyKeys = [];
+        try {
+            const payload = event.dataTransfer.getData(SKU_DRIVE_MOVE_MIME_TYPE);
+            copyKeys = payload ? JSON.parse(payload) : [];
+        } catch (error) {
+            copyKeys = [];
+        }
+
+        if (!Array.isArray(copyKeys) || copyKeys.length === 0) {
+            const fallbackKey = event.dataTransfer.getData('text/plain');
+            copyKeys = fallbackKey ? [fallbackKey] : [];
+        }
+
+        if (copyKeys.length > 0) skuDriveMoveCopiesByKeys(copyKeys);
+    });
+}
+
+function renderSkuDriveWorkspace() {
+    applySkuDriveGridStyle();
+    updateSkuDriveTopbar();
+    renderSkuDriveGroupBrowser();
+    renderPdfGrid();
+    renderSkuDriveMoveZone();
+}
+
+function skuDriveHandleThumbnailError(img, fileId, sku) {
+    if (img.dataset.skuDriveStep === 'googleusercontent') {
+        img.dataset.skuDriveStep = 'rendered';
+        skuDriveLoadFallbackThumbnail(fileId, sku).then(url => {
+            if (img.isConnected) img.src = url;
+        }).catch(error => {
+            console.error('No preview available for SKU:', sku, error);
+            img.hidden = true;
+            const card = img.closest('.sku-drive-file-card');
+            if (card) {
+                card.classList.add('sku-drive-card-no-preview');
+                const placeholder = card.querySelector('.sku-drive-no-preview');
+                if (placeholder) placeholder.hidden = false;
+            }
+        });
+        return;
+    }
+
+    if (img.dataset.skuDriveStep === 'rendered') return;
+
+    img.dataset.skuDriveStep = 'googleusercontent';
+    img.src = `https://lh3.googleusercontent.com/d/${fileId}=w300`;
+}
+
+async function skuDriveLoadFallbackThumbnail(fileId, sku) {
+    if (skuDriveState.thumbCache.has(fileId)) return skuDriveState.thumbCache.get(fileId);
+    if (skuDriveState.thumbRequests.has(fileId)) return skuDriveState.thumbRequests.get(fileId);
+
+    const request = (async () => {
+        await ensureSkuDrivePdfBytes([fileId]);
+        const bytes = skuDriveState.pdfBytesCache.get(fileId);
+        if (!bytes) throw new Error(`No PDF bytes for ${sku}`);
+
+        const pdfDoc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+        const page = await pdfDoc.getPage(1);
+        const viewport = page.getViewport({ scale: 0.5 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Canvas is unavailable');
+        await page.render({ canvasContext: context, viewport }).promise;
+
+        const url = canvas.toDataURL('image/jpeg', 0.75);
+        skuDriveState.thumbCache.set(fileId, url);
+        return url;
+    })().finally(() => skuDriveState.thumbRequests.delete(fileId));
+
+    skuDriveState.thumbRequests.set(fileId, request);
+    return request;
+}
+
 if (skuDriveUploadArea) {
     skuDriveUploadArea.addEventListener('click', event => {
         if (event.target.closest('button') || event.target.closest('.sku-drive-file-names')) return;
@@ -10101,10 +11327,52 @@ if (skuDriveProcessBtn) {
 if (skuDriveLoadFromSheetBtn) {
     skuDriveLoadFromSheetBtn.addEventListener('click', () => runSkuDriveProcess(true));
 }
-if (skuDriveToggleViewBtn) skuDriveToggleViewBtn.addEventListener('click', toggleSkuDrivePdfView);
 if (skuDriveDownloadMergedBtn) skuDriveDownloadMergedBtn.addEventListener('click', downloadSkuDriveMergedPdf);
-if (skuDriveDownloadZipBtn) skuDriveDownloadZipBtn.addEventListener('click', downloadSkuDriveZip);
-if (skuDrivePrintBtn) skuDrivePrintBtn.addEventListener('click', printSkuDrivePdfs);
+
+if (skuDriveZoomOutBtn) {
+    skuDriveZoomOutBtn.addEventListener('click', () => skuDriveChangeZoom(-SKU_DRIVE_SCALE_STEP));
+}
+if (skuDriveZoomInBtn) {
+    skuDriveZoomInBtn.addEventListener('click', () => skuDriveChangeZoom(SKU_DRIVE_SCALE_STEP));
+}
+if (skuDriveNameOutBtn) {
+    skuDriveNameOutBtn.addEventListener('click', () => skuDriveChangeNameScale(-SKU_DRIVE_SCALE_STEP));
+}
+if (skuDriveNameInBtn) {
+    skuDriveNameInBtn.addEventListener('click', () => skuDriveChangeNameScale(SKU_DRIVE_SCALE_STEP));
+}
+if (skuDriveOverlaySlider) {
+    skuDriveOverlaySlider.addEventListener('input', event => {
+        skuDriveChangeOverlayScale(Number(event.target.value));
+    });
+}
+if (skuDriveShowAllBtn) {
+    skuDriveShowAllBtn.addEventListener('click', () => {
+        skuDriveSetShowAllFiles(!skuDriveState.showAllFiles);
+        renderSkuDriveWorkspace();
+    });
+}
+if (skuDriveSingleModeBtn) {
+    skuDriveSingleModeBtn.addEventListener('click', () => {
+        skuDriveSetSingleSubgroupMode(!skuDriveState.singleSubgroupMode);
+        renderSkuDriveWorkspace();
+    });
+}
+if (skuDriveMatchBtn) {
+    skuDriveMatchBtn.addEventListener('click', () => {
+        skuDriveState.groupMatchingFiles = !skuDriveState.groupMatchingFiles;
+        skuDriveState.selectedCardIds.clear();
+        skuDrivePersistViewSettings();
+        renderSkuDriveWorkspace();
+    });
+}
+if (skuDrivePdfGrid) {
+    skuDrivePdfGrid.addEventListener('mousedown', skuDriveHandleGridMouseDown);
+}
+
+skuDriveWireMoveZone();
+applySkuDriveGridStyle();
+updateSkuDriveTopbar();
 
 function handleSkuDriveFiles(files) {
     const validExtensions = ['.xlsx', '.xls', '.csv', '.txt'];
@@ -10142,21 +11410,17 @@ function renderSkuDriveFilesList() {
     }
 }
 
-// File type detection (matching Python script logic)
 function identifySkuDriveFileType(filename) {
     const lowerName = filename.toLowerCase();
 
-    // Meesho: orders_ + date pattern
     if (lowerName.includes('orders_') && /\d{4}-\d{2}-\d{2}/.test(lowerName)) {
         return 'Meesho';
     }
 
-    // Flipkart: order-csv
     if (lowerName.includes('order-csv')) {
         return 'Flipkart';
     }
 
-    // Amazon: 10+ digit filename.txt
     if (/^\d{10,}\.txt$/i.test(filename)) {
         return 'Amazon';
     }
@@ -10164,7 +11428,6 @@ function identifySkuDriveFileType(filename) {
     return 'Unknown';
 }
 
-// Parse order files, keeping the original platform order: Meesho, Flipkart, Amazon.
 async function parseSkuDriveFiles() {
     const meeshoSkus = [];
     const flipkartSkus = [];
@@ -10261,7 +11524,6 @@ async function parseSkuDriveFiles() {
     return allSkus;
 }
 
-// One-click pipeline: parse (optional), write orders, list Drive PDFs, render grid.
 async function runSkuDriveProcess(fromSheet) {
     if (skuDriveState.running) return;
 
@@ -10319,9 +11581,14 @@ async function runSkuDriveProcess(fromSheet) {
         matchSkuDrivePdfs();
         renderSkuDriveMissingSkus();
 
-        skuDriveSetStatus(`Done — ${skuDriveState.expandedPdfs.length} PDF copies ready.`);
+        skuDriveState.movedCopyKeys.clear();
+        skuDriveState.moveBatches = [];
+        skuDriveState.selectedCardIds.clear();
+        skuDriveApplyDefaultSelection();
+
+        skuDriveSetStatus(`Done - ${skuDriveState.expandedPdfs.length} PDF copies ready.`);
         if (skuDriveResults) skuDriveResults.hidden = false;
-        renderPdfGrid();
+        renderSkuDriveWorkspace();
     } catch (error) {
         console.error('SKU Drive processing failed:', error);
         skuDriveSetStatus(error.message || 'Processing failed.', true);
@@ -10356,6 +11623,7 @@ function renderSkuDriveCounts() {
 function matchSkuDrivePdfs() {
     const expandedPdfs = [];
     const missingSkus = [];
+    skuDriveState.copyCounter = 0;
 
     for (const item of skuDriveState.nonStockSkus) {
         const normalizedSku = skuDriveNormalizeSku(item.sku);
@@ -10366,12 +11634,14 @@ function matchSkuDrivePdfs() {
 
         if (matchedPdf) {
             for (let i = 1; i <= item.quantity; i++) {
+                skuDriveState.copyCounter += 1;
                 expandedPdfs.push({
                     sku: item.sku,
                     copyIndex: i,
                     fileId: matchedPdf.id,
                     fileName: matchedPdf.name,
-                    thumbnailUrl: null
+                    thumbnailUrl: null,
+                    key: `copy-${skuDriveState.copyCounter}-${matchedPdf.id}-${i}`
                 });
             }
         } else {
@@ -10400,226 +11670,14 @@ function renderSkuDriveMissingSkus() {
     skuDriveState.missingSkus.forEach(item => {
         const chip = document.createElement('span');
         chip.className = 'sku-drive-missing-chip';
-        chip.textContent = `${item.sku} ×${item.quantity}`;
-        chip.title = `${item.sku} — quantity ${item.quantity}`;
+        chip.textContent = `${item.sku} - ${item.quantity}`;
+        chip.title = `${item.sku} - quantity ${item.quantity}`;
         skuDriveMissingSkus.appendChild(chip);
     });
 
     skuDriveMissingSkus.hidden = false;
 }
 
-// Thumbnails: instant Drive image, then Googleusercontent fallback, then lazy PDF render.
-function skuDriveMakeButton(label, title, onClick, className) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = className || 'sku-drive-icon-btn';
-    button.textContent = label;
-    button.title = title;
-    button.addEventListener('click', onClick);
-    return button;
-}
-
-function createSkuDriveCard(fileId, sku, title, controls) {
-    const card = document.createElement('div');
-    card.className = 'sku-drive-pdf-card';
-
-    const img = document.createElement('img');
-    img.className = 'sku-drive-thumb sku-drive-thumb-loading';
-    img.loading = 'lazy';
-    img.decoding = 'async';
-    img.alt = sku;
-    img.addEventListener('load', () => {
-        img.classList.remove('sku-drive-thumb-loading');
-        if (!skuDriveState.thumbCache.has(fileId)) {
-            skuDriveState.thumbUrlCache.set(fileId, img.currentSrc || img.src);
-        }
-    });
-    img.addEventListener('error', () => skuDriveHandleThumbnailError(img, fileId, sku));
-
-    const cachedUrl = skuDriveState.thumbCache.get(fileId) || skuDriveState.thumbUrlCache.get(fileId);
-    if (cachedUrl) {
-        img.src = cachedUrl;
-    } else {
-        img.src = `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w300`;
-    }
-    card.appendChild(img);
-
-    const placeholder = document.createElement('div');
-    placeholder.className = 'sku-drive-no-preview';
-    placeholder.textContent = `No preview\n${sku}`;
-    placeholder.hidden = true;
-    card.appendChild(placeholder);
-
-    const info = document.createElement('div');
-    info.className = 'sku-drive-card-info';
-    const name = document.createElement('div');
-    name.className = 'sku-drive-card-name';
-    name.textContent = title;
-    name.title = title;
-    const actions = document.createElement('div');
-    actions.className = 'sku-drive-card-actions';
-    controls.forEach(control => actions.appendChild(control));
-    info.append(name, actions);
-    card.appendChild(info);
-
-    return card;
-}
-
-function skuDriveHandleThumbnailError(img, fileId, sku) {
-    if (img.dataset.skuDriveStep === 'googleusercontent') {
-        img.dataset.skuDriveStep = 'rendered';
-        skuDriveLoadFallbackThumbnail(fileId, sku).then(url => {
-            if (img.isConnected) img.src = url;
-        }).catch(error => {
-            console.error('No preview available for SKU:', sku, error);
-            img.hidden = true;
-            const card = img.parentElement;
-            if (card) {
-                card.classList.add('sku-drive-card-no-preview');
-                const placeholder = card.querySelector('.sku-drive-no-preview');
-                if (placeholder) placeholder.hidden = false;
-            }
-        });
-        return;
-    }
-
-    if (img.dataset.skuDriveStep === 'rendered') return;
-
-    img.dataset.skuDriveStep = 'googleusercontent';
-    img.src = `https://lh3.googleusercontent.com/d/${fileId}=w300`;
-}
-
-async function skuDriveLoadFallbackThumbnail(fileId, sku) {
-    if (skuDriveState.thumbCache.has(fileId)) return skuDriveState.thumbCache.get(fileId);
-    if (skuDriveState.thumbRequests.has(fileId)) return skuDriveState.thumbRequests.get(fileId);
-
-    const request = (async () => {
-        await ensureSkuDrivePdfBytes([fileId]);
-        const bytes = skuDriveState.pdfBytesCache.get(fileId);
-        if (!bytes) throw new Error(`No PDF bytes for ${sku}`);
-
-        const pdfDoc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
-        const page = await pdfDoc.getPage(1);
-        const viewport = page.getViewport({ scale: 0.5 });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
-        const context = canvas.getContext('2d');
-        if (!context) throw new Error('Canvas is unavailable');
-        await page.render({ canvasContext: context, viewport }).promise;
-
-        const url = canvas.toDataURL('image/jpeg', 0.75);
-        skuDriveState.thumbCache.set(fileId, url);
-        return url;
-    })().finally(() => skuDriveState.thumbRequests.delete(fileId));
-
-    skuDriveState.thumbRequests.set(fileId, request);
-    return request;
-}
-
-function renderPdfGrid() {
-    if (!skuDrivePdfGrid) return;
-    skuDrivePdfGrid.innerHTML = '';
-
-    if (skuDriveState.expandedPdfs.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'sku-drive-empty';
-        empty.textContent = 'No PDFs to show.';
-        skuDrivePdfGrid.appendChild(empty);
-        return;
-    }
-
-    if (skuDriveState.viewMode === 'expanded') {
-        renderExpandedGrid();
-    } else {
-        renderGroupedGrid();
-    }
-}
-
-function renderExpandedGrid() {
-    skuDriveState.expandedPdfs.forEach((pdf, index) => {
-        const controls = [
-            skuDriveMakeButton('Full Preview', 'Full Preview', () => openSkuDriveFullPreview(pdf.fileId), 'sku-drive-icon-btn'),
-            skuDriveMakeButton('⧉', 'Duplicate this copy', () => duplicateSkuDrivePdfCopy(index)),
-            skuDriveMakeButton('✕', 'Delete this copy', () => deleteSkuDrivePdfCopy(index))
-        ];
-        skuDrivePdfGrid.appendChild(
-            createSkuDriveCard(pdf.fileId, pdf.sku, `${pdf.sku} · #${pdf.copyIndex}`, controls)
-        );
-    });
-}
-
-function renderGroupedGrid() {
-    const grouped = new Map();
-    skuDriveState.expandedPdfs.forEach(pdf => {
-        if (!grouped.has(pdf.sku)) grouped.set(pdf.sku, []);
-        grouped.get(pdf.sku).push(pdf);
-    });
-
-    grouped.forEach((pdfs, sku) => {
-        const controls = [
-            skuDriveMakeButton('Full Preview', 'Full Preview', () => openSkuDriveFullPreview(pdfs[0].fileId), 'sku-drive-icon-btn'),
-            skuDriveMakeButton('−', 'Remove one copy', () => adjustSkuDriveQuantity(sku, -1), 'sku-drive-qty-btn'),
-            skuDriveMakeButton('+', 'Add one copy', () => adjustSkuDriveQuantity(sku, 1), 'sku-drive-qty-btn')
-        ];
-        const card = createSkuDriveCard(pdfs[0].fileId, sku, `${sku} · ×${pdfs.length}`, controls);
-        card.classList.add('sku-drive-grouped-card');
-        skuDrivePdfGrid.appendChild(card);
-    });
-}
-
-function toggleSkuDrivePdfView() {
-    skuDriveState.viewMode = skuDriveState.viewMode === 'expanded' ? 'grouped' : 'expanded';
-    if (skuDriveToggleViewBtn) {
-        skuDriveToggleViewBtn.textContent = skuDriveState.viewMode === 'expanded' ? 'View: Expanded' : 'View: Grouped';
-    }
-    renderPdfGrid();
-}
-
-function deleteSkuDrivePdfCopy(index) {
-    skuDriveState.expandedPdfs.splice(index, 1);
-    renderPdfGrid();
-}
-
-function duplicateSkuDrivePdfCopy(index) {
-    const original = skuDriveState.expandedPdfs[index];
-    if (!original) return;
-    const maxCopyIndex = Math.max(...skuDriveState.expandedPdfs
-        .filter(pdf => pdf.sku === original.sku)
-        .map(pdf => pdf.copyIndex));
-    skuDriveState.expandedPdfs.splice(index + 1, 0, { ...original, copyIndex: maxCopyIndex + 1 });
-    renderPdfGrid();
-}
-
-function adjustSkuDriveQuantity(sku, delta) {
-    const copies = skuDriveState.expandedPdfs.filter(pdf => pdf.sku === sku);
-    if (copies.length === 0) return;
-
-    if (delta < 0) {
-        if (copies.length === 1) {
-            skuDriveSetActionStatus('At least one copy is required.', true);
-            return;
-        }
-        let lastIndex = -1;
-        skuDriveState.expandedPdfs.forEach((pdf, index) => {
-            if (pdf.sku === sku) lastIndex = index;
-        });
-        skuDriveState.expandedPdfs.splice(lastIndex, 1);
-    } else {
-        const template = copies[0];
-        const maxCopyIndex = Math.max(...copies.map(pdf => pdf.copyIndex));
-        let insertAt = skuDriveState.expandedPdfs.length;
-        skuDriveState.expandedPdfs.forEach((pdf, index) => {
-            if (pdf.sku === sku) insertAt = index + 1;
-        });
-        skuDriveState.expandedPdfs.splice(insertAt, 0, { ...template, copyIndex: maxCopyIndex + 1 });
-    }
-
-    skuDriveSetActionStatus('');
-    renderPdfGrid();
-}
-
-// Full PDF bytes are only fetched for explicit actions (or thumbnail fallback).
 async function ensureSkuDrivePdfBytes(fileIds, onProgress) {
     const uniqueIds = [...new Set((fileIds || []).filter(Boolean))];
     const missingIds = uniqueIds.filter(fileId => !skuDriveState.pdfBytesCache.has(fileId));
@@ -10659,8 +11717,27 @@ async function ensureSkuDrivePdfBytes(fileIds, onProgress) {
     }
 }
 
+function skuDriveGetMergedOrderCopies() {
+    const seenKeys = new Set();
+    return skuDriveGetQueueCopies()
+        .filter(copy => {
+            if (seenKeys.has(copy.key)) return false;
+            seenKeys.add(copy.key);
+            return true;
+        })
+        .sort((left, right) => {
+            const nameCompare = skuDriveCollator.compare(skuDriveBaseName(left.fileName), skuDriveBaseName(right.fileName));
+            if (nameCompare !== 0) return nameCompare;
+
+            const skuCompare = skuDriveCollator.compare(String(left.sku || ''), String(right.sku || ''));
+            if (skuCompare !== 0) return skuCompare;
+
+            return Number(left.copyIndex || 0) - Number(right.copyIndex || 0);
+        });
+}
+
 async function buildSkuDriveMergedPdf(onProgress) {
-    const copies = skuDriveState.expandedPdfs.slice();
+    const copies = skuDriveGetMergedOrderCopies();
     await ensureSkuDrivePdfBytes(copies.map(pdf => pdf.fileId), onProgress);
 
     const mergedPdf = await PDFLib.PDFDocument.create();
@@ -10674,31 +11751,8 @@ async function buildSkuDriveMergedPdf(onProgress) {
     return mergedPdf.save();
 }
 
-function loadSkuDriveJsZip() {
-    if (typeof JSZip !== 'undefined') return Promise.resolve(JSZip);
-    if (skuDriveJsZipPromise) return skuDriveJsZipPromise;
-
-    skuDriveJsZipPromise = new Promise((resolve, reject) => {
-        const script = document.createElement('script');
-        script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
-        script.onload = () => {
-            if (typeof JSZip !== 'undefined') resolve(JSZip);
-            else {
-                skuDriveJsZipPromise = null;
-                reject(new Error('JSZip failed to load'));
-            }
-        };
-        script.onerror = () => {
-            skuDriveJsZipPromise = null;
-            reject(new Error('JSZip failed to load'));
-        };
-        document.head.appendChild(script);
-    });
-    return skuDriveJsZipPromise;
-}
-
 async function downloadSkuDriveMergedPdf() {
-    if (skuDriveState.expandedPdfs.length === 0) {
+    if (skuDriveGetQueueCopies().length === 0) {
         skuDriveSetActionStatus('No PDFs to download.', true);
         return;
     }
@@ -10713,77 +11767,6 @@ async function downloadSkuDriveMergedPdf() {
     } catch (error) {
         console.error('Error merging SKU PDFs:', error);
         skuDriveSetActionStatus(error.message || 'Could not merge PDFs.', true);
-    } finally {
-        skuDriveSetActionsBusy(false);
-    }
-}
-
-async function downloadSkuDriveZip() {
-    if (skuDriveState.expandedPdfs.length === 0) {
-        skuDriveSetActionStatus('No PDFs to download.', true);
-        return;
-    }
-
-    skuDriveSetActionsBusy(true);
-    try {
-        const copies = skuDriveState.expandedPdfs.slice();
-        skuDriveSetActionStatus('Loading ZIP library...');
-        const JSZipLib = await loadSkuDriveJsZip();
-        await ensureSkuDrivePdfBytes(copies.map(pdf => pdf.fileId), (done, total) => {
-            if (total > 0) skuDriveSetActionStatus(`Fetching PDFs ${done}/${total}...`);
-        });
-
-        const zip = new JSZipLib();
-        for (const copy of copies) {
-            const bytes = skuDriveState.pdfBytesCache.get(copy.fileId);
-            if (bytes) zip.file(`${copy.sku}_${copy.copyIndex}.pdf`, bytes);
-        }
-        skuDriveSetActionStatus('Building ZIP...');
-        const blob = await zip.generateAsync({ type: 'blob' });
-        skuDriveDownloadBlob(blob, `SKU_PDFs_${skuDriveDateStamp()}.zip`);
-        skuDriveSetActionStatus('ZIP downloaded.');
-    } catch (error) {
-        console.error('Error creating SKU PDF ZIP:', error);
-        skuDriveSetActionStatus(error.message || 'Could not create ZIP.', true);
-    } finally {
-        skuDriveSetActionsBusy(false);
-    }
-}
-
-async function printSkuDrivePdfs() {
-    if (skuDriveState.expandedPdfs.length === 0) {
-        skuDriveSetActionStatus('No PDFs to print.', true);
-        return;
-    }
-
-    skuDriveSetActionsBusy(true);
-    try {
-        const bytes = await buildSkuDriveMergedPdf((done, total) => {
-            if (total > 0) skuDriveSetActionStatus(`Fetching PDFs ${done}/${total}...`);
-        });
-        skuDriveSetActionStatus('Opening print dialog...');
-        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-        const iframe = document.createElement('iframe');
-        iframe.title = 'SKU PDF print preview';
-        iframe.style.cssText = 'position:fixed;width:0;height:0;border:0;left:-9999px;';
-        iframe.src = url;
-        iframe.onload = () => {
-            try {
-                iframe.contentWindow.focus();
-                iframe.contentWindow.print();
-            } catch (error) {
-                console.error('Error printing SKU PDFs:', error);
-                skuDriveSetActionStatus('Could not open the print dialog.', true);
-            }
-        };
-        document.body.appendChild(iframe);
-        setTimeout(() => {
-            URL.revokeObjectURL(url);
-            iframe.remove();
-        }, 60000);
-    } catch (error) {
-        console.error('Error preparing SKU PDFs for print:', error);
-        skuDriveSetActionStatus(error.message || 'Could not prepare print.', true);
     } finally {
         skuDriveSetActionsBusy(false);
     }

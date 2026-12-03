@@ -6,6 +6,8 @@
  */
 
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 
 let passed = 0;
 
@@ -262,6 +264,74 @@ test('SKU matching between STOCK ANALYSIS and Drive PDFs', () => {
     assert.ok(matches[0]); // jb-hr40 matches
     assert.ok(matches[1]); // JB-BD96 matches bd96.pdf
     assert.ok(matches[2]); // ml03 matches JB-ML03.pdf
+});
+
+function loadSkuDriveParsePdfName() {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'script.js'), 'utf8');
+    const marker = 'function skuDriveParsePdfName(';
+    const startIndex = source.indexOf(marker);
+
+    if (startIndex === -1) {
+        throw new Error('skuDriveParsePdfName was not found in script.js');
+    }
+
+    const nextFunctionIndex = source.indexOf('\nfunction ', startIndex + marker.length);
+    const functionSource = source.slice(startIndex, nextFunctionIndex === -1 ? source.length : nextFunctionIndex);
+    const factory = new Function(`${functionSource}\nreturn skuDriveParsePdfName;`);
+    return factory();
+}
+
+const skuDriveParsePdfName = loadSkuDriveParsePdfName();
+
+test('skuDriveParsePdfName groups standard file names', () => {
+    assert.deepStrictEqual(skuDriveParsePdfName('jb-fr-pr03.pdf'), {
+        prefix: 'jb-fr',
+        subgroup: 'pr',
+        classification: 'grouped'
+    });
+
+    assert.deepStrictEqual(skuDriveParsePdfName('jb-ch-rk01.pdf'), {
+        prefix: 'jb-ch',
+        subgroup: 'rk',
+        classification: 'grouped'
+    });
+
+    assert.deepStrictEqual(skuDriveParsePdfName('jb-ch-rk31.pdf'), {
+        prefix: 'jb-ch',
+        subgroup: 'rk',
+        classification: 'grouped'
+    });
+
+    assert.deepStrictEqual(skuDriveParsePdfName('jb-rk75.pdf'), {
+        prefix: 'jb',
+        subgroup: 'rk',
+        classification: 'grouped'
+    });
+
+    assert.deepStrictEqual(skuDriveParsePdfName('jb-fr-pr03 - Copy.pdf'), {
+        prefix: 'jb-fr',
+        subgroup: 'pr',
+        classification: 'grouped'
+    });
+
+    assert.deepStrictEqual(skuDriveParsePdfName('jb-ch-rk01 - Copy (2).pdf'), {
+        prefix: 'jb-ch',
+        subgroup: 'rk',
+        classification: 'grouped'
+    });
+
+    assert.deepStrictEqual(skuDriveParsePdfName('jb-fr - pr03.pdf'), {
+        prefix: 'jb',
+        subgroup: 'fr',
+        classification: 'grouped'
+    });
+});
+
+test('skuDriveParsePdfName sends malformed names to unclassified', () => {
+    assert.strictEqual(skuDriveParsePdfName('plainfile.pdf').classification, 'unclassified');
+    assert.strictEqual(skuDriveParsePdfName('jb-fr-3.pdf').classification, 'unclassified');
+    assert.strictEqual(skuDriveParsePdfName('-rk75.pdf').classification, 'unclassified');
+    assert.strictEqual(skuDriveParsePdfName('jb - fr - pr03.pdf').classification, 'unclassified');
 });
 
 console.log(`\n${passed} tests passed\n`);

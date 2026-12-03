@@ -732,14 +732,70 @@
                     <div class="sku-drive-missing" id="skuDriveMissingSkus" hidden></div>
 
                     <div class="sku-drive-results" id="skuDriveResults" hidden>
-                        <div class="sku-drive-action-bar">
-                            <button type="button" class="sku-drive-btn sku-drive-btn-primary" id="skuDriveDownloadMergedBtn">Download Merged PDF</button>
-                            <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveDownloadZipBtn">Download ZIP</button>
-                            <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDrivePrintBtn">Print</button>
-                            <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveToggleViewBtn">View: Expanded</button>
-                            <span class="sku-drive-action-status" id="skuDriveActionStatus" role="status"></span>
+                        <section class="sku-drive-topbar">
+                            <div class="sku-drive-topbar-main">
+                                <div class="sku-drive-topbar-controls">
+                                    <div class="sku-drive-zoom-control">
+                                        <span class="sku-drive-control-label">Grid</span>
+                                        <button type="button" class="sku-drive-zoom-button" id="skuDriveZoomOutBtn" aria-label="Zoom out">-</button>
+                                        <span class="sku-drive-zoom-value" id="skuDriveZoomValue">100%</span>
+                                        <button type="button" class="sku-drive-zoom-button" id="skuDriveZoomInBtn" aria-label="Zoom in">+</button>
+                                    </div>
+                                    <div class="sku-drive-zoom-control">
+                                        <span class="sku-drive-control-label">Name</span>
+                                        <button type="button" class="sku-drive-zoom-button" id="skuDriveNameOutBtn" aria-label="Decrease file name size">-</button>
+                                        <span class="sku-drive-zoom-value" id="skuDriveNameValue">100%</span>
+                                        <button type="button" class="sku-drive-zoom-button" id="skuDriveNameInBtn" aria-label="Increase file name size">+</button>
+                                    </div>
+                                    <label class="sku-drive-slider-control">
+                                        <span class="sku-drive-control-label">Overlay</span>
+                                        <input type="range" class="sku-drive-size-slider" id="skuDriveOverlaySlider" min="1" max="4" step="0.25" value="2" aria-label="Adjust grouped thumbnail count overlay size">
+                                        <span class="sku-drive-zoom-value" id="skuDriveOverlayValue">200%</span>
+                                    </label>
+                                </div>
+                                <div class="sku-drive-topbar-actions">
+                                    <span class="sku-drive-action-status" id="skuDriveActionStatus" role="status"></span>
+                                    <button type="button" class="sku-drive-btn sku-drive-btn-primary" id="skuDriveDownloadMergedBtn">Download Merged PDF</button>
+                                </div>
+                            </div>
+                            <div class="sku-drive-meta" id="skuDriveMeta"></div>
+                        </section>
+
+                        <div class="sku-drive-workspace-columns">
+                            <section class="sku-drive-pane sku-drive-browser-pane" id="skuDriveGroupBrowser">
+                                <div class="sku-drive-pane-header sku-drive-browser-header">
+                                    <h3>Grouping</h3>
+                                    <div class="sku-drive-pane-actions">
+                                        <button type="button" class="sku-drive-mode-toggle" id="skuDriveShowAllBtn" aria-pressed="false">All</button>
+                                        <button type="button" class="sku-drive-mode-toggle" id="skuDriveSingleModeBtn" aria-pressed="false">Single</button>
+                                    </div>
+                                </div>
+                                <div class="sku-drive-prefix-row" id="skuDrivePrefixRow"></div>
+                                <div class="sku-drive-subgroup-wrap" id="skuDriveSubgroupWrap"></div>
+                            </section>
+
+                            <section class="sku-drive-pane sku-drive-file-pane">
+                                <div class="sku-drive-pane-header sku-drive-file-header">
+                                    <div>
+                                        <p class="sku-drive-eyebrow">Files</p>
+                                        <h3 id="skuDriveFileHeading">0 visible PDFs</h3>
+                                        <p class="sku-drive-panel-copy" id="skuDriveFileSecondary" hidden></p>
+                                    </div>
+                                    <div class="sku-drive-pane-actions">
+                                        <button type="button" class="sku-drive-mode-toggle" id="skuDriveMatchBtn" aria-pressed="false">Match</button>
+                                        <span class="sku-drive-selection-count" id="skuDriveSelectionCount"></span>
+                                    </div>
+                                </div>
+                                <div class="sku-drive-file-grid" id="skuDrivePdfGrid"></div>
+                            </section>
+
+                            <section class="sku-drive-pane sku-drive-move-pane" id="skuDriveMovePanel">
+                                <div class="sku-drive-move-zone" id="skuDriveMoveZoneInner">
+                                    <p id="skuDriveMovePrompt">Drag a PDF card here.</p>
+                                    <div class="sku-drive-recent-moves" id="skuDriveRecentMoves" hidden></div>
+                                </div>
+                            </section>
                         </div>
-                        <div class="sku-drive-pdf-grid" id="skuDrivePdfGrid"></div>
                     </div>
                 </div>
             </div>
