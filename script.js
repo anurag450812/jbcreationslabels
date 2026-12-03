@@ -12337,6 +12337,25 @@ document.addEventListener('webkitfullscreenchange', skuDriveUpdateFullscreenUi);
 document.addEventListener('MSFullscreenChange', skuDriveUpdateFullscreenUi);
 document.addEventListener('keydown', skuDriveHandleKeydown);
 
+// Persistence hardening: flush the latest workspace when the page is hidden or
+// unloaded (reload / hard reload), never wiping saved data with an empty state,
+// and never letting a stale second browser tab overwrite newer data.
+let skuDriveWorkspaceStale = false;
+
+function skuDriveFlushWorkspace() {
+    if (skuDriveWorkspaceStale || skuDriveState.running) return;
+    if (skuDriveState.expandedPdfs.length === 0 && skuDriveState.missingSkus.length === 0) return;
+    skuDriveSaveWorkspace();
+}
+
+window.addEventListener('pagehide', skuDriveFlushWorkspace);
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') skuDriveFlushWorkspace();
+});
+window.addEventListener('storage', event => {
+    if (event.key === SKU_DRIVE_STORAGE_PREFIX + 'workspace') skuDriveWorkspaceStale = true;
+});
+
 if (skuDriveZoomOutBtn) {
     skuDriveZoomOutBtn.addEventListener('click', () => skuDriveChangeZoom(-SKU_DRIVE_SCALE_STEP));
 }
