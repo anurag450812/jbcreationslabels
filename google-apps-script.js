@@ -1554,11 +1554,78 @@ function syncConsolidatedToLast30DaysInternal(alreadyFlushed) {
     Logger.log("Created new sheet: last 30 days data");
   }
 
-  var appendStartRow = getLastDataRow(last30Sheet, 1) + 1;
+  // Order date for this batch: yesterday, the same date logic used for
+  // "Orders From Stock yesterday" and the Daily Parchi FBF rows. It is stored
+  // as a real date in column I (B:H are ARRAYFORMULA columns, so the date
+  // goes after them and cannot collide with a spill).
+  var DATE_COLUMN = 9; // column I
+  var scriptTz = Session.getScriptTimeZone();
+  var nowForDates = new Date();
+  var orderDateObj = new Date(nowForDates);
+  orderDateObj.setDate(orderDateObj.getDate() - 1);
+  var orderDateString = Utilities.formatDate(orderDateObj, scriptTz, "yyyy-MM-dd");
+  var orderDateValue = Utilities.parseDate(orderDateString, scriptTz, "yyyy-MM-dd");
+
+  // Before appending, delete rows whose column I date is older than 30 days.
+  // Row 1 (the formula row) is never touched, and rows with no usable date
+  // (the existing undated rows) are always kept. Expired rows are removed as
+  // contiguous runs, bottom-up, like the Daily Parchi prune.
+  var cutoffString = Utilities.formatDate(new Date(nowForDates.getTime() - 30 * 24 * 60 * 60 * 1000), scriptTz, "yyyy-MM-dd");
+  var cutoffMs = Utilities.parseDate(cutoffString, scriptTz, "yyyy-MM-dd").getTime();
+  var prunedRowCount = 0;
+  var lastDataRowBefore = getLastDataRow(last30Sheet, 1);
+  if (lastDataRowBefore >= 2) {
+    var dateCells = last30Sheet.getRange(2, DATE_COLUMN, lastDataRowBefore - 1, 1).getValues();
+    var deleteRuns = [];
+    for (var r = 0; r < dateCells.length; r++) {
+      var dateCell = dateCells[r][0];
+      var dateMs = null;
+      if (dateCell instanceof Date) {
+        dateMs = isNaN(dateCell.getTime()) ? null : dateCell.getTime();
+      } else if (typeof dateCell === 'string' && /^\d{4}-\d{2}-\d{2}/.test(dateCell.trim())) {
+        try {
+          dateMs = Utilities.parseDate(dateCell.trim().substring(0, 10), scriptTz, "yyyy-MM-dd").getTime();
+        } catch (parseError) {
+          dateMs = null;
+        }
+      }
+      // Only real dates older than the cutoff are deleted; blanks and
+      // anything unreadable are kept.
+      if (dateMs !== null && dateMs < cutoffMs) {
+        var sheetRow = r + 2;
+        var lastRun = deleteRuns.length - 1;
+        if (lastRun >= 0 && deleteRuns[lastRun].end === sheetRow - 1) {
+          deleteRuns[lastRun].end = sheetRow;
+        } else {
+          deleteRuns.push({ start: sheetRow, end: sheetRow });
+        }
+      }
+    }
+    for (var d = deleteRuns.length - 1; d >= 0; d--) {
+      var run = deleteRuns[d];
+      last30Sheet.deleteRows(run.start, run.end - run.start + 1);
+      prunedRowCount += run.end - run.start + 1;
+    }
+    if (prunedRowCount > 0) {
+      Logger.log("Deleted " + prunedRowCount + " row(s) dated before " + cutoffString + " from last 30 days data in " + deleteRuns.length + " batch(es)");
+    }
+  }
+
+  // Row 1 is the formula row (A1 is intentionally empty), so data never starts above row 2.
+  var appendStartRow = Math.max(getLastDataRow(last30Sheet, 1) + 1, 2);
+  // The tab may have no spare rows (the grid shrinks when rows are deleted),
+  // so add any rows the append needs before writing.
+  var lastNeededRow = appendStartRow + rowsToCopy.length - 1;
+  if (lastNeededRow > last30Sheet.getMaxRows()) {
+    last30Sheet.insertRowsAfter(last30Sheet.getMaxRows(), lastNeededRow - last30Sheet.getMaxRows());
+  }
   last30Sheet.getRange(appendStartRow, 1, rowsToCopy.length, 1).setValues(rowsToCopy);
+  var dateValues = [];
+  for (var k = 0; k < rowsToCopy.length; k++) dateValues.push([orderDateValue]);
+  last30Sheet.getRange(appendStartRow, DATE_COLUMN, rowsToCopy.length, 1).setValues(dateValues).setNumberFormat("yyyy-mm-dd");
   SpreadsheetApp.flush();
 
-  Logger.log("Appended " + rowsToCopy.length + " row(s) from consolidated data to last 30 days data (starting at row " + appendStartRow + ")");
+  Logger.log("Appended " + rowsToCopy.length + " row(s) from consolidated data to last 30 days data (starting at row " + appendStartRow + ", order date " + orderDateString + ")");
 
   var availableClearResult = clearAvailableColumnInStockAnalysis();
 
@@ -1566,6 +1633,8 @@ function syncConsolidatedToLast30DaysInternal(alreadyFlushed) {
     success: true,
     message: 'Consolidated data copied to Last 30 Days data and Available column cleared',
     rowsCopied: rowsToCopy.length,
+    rowsPruned: prunedRowCount,
+    orderDate: orderDateString,
     availableCleared: availableClearResult.cleared,
     availableClearedRows: availableClearResult.clearedRows
   };
@@ -1954,25 +2023,39 @@ function appendDailyParchiSkuPrintsInternal(pairs, useYesterdayDate, deferFlush)
     return { success: false, message: 'No valid SKU+Tracking pairs provided' };
   }
 
-  // One read covers both the expiry check (column C) and the duplicate check
-  // (column B), instead of two separate getRange() round trips.
+  // One read covers the header check, the expiry check (column C), the
+  // duplicate check (column B), and leftover blank rows. Row 1 is only
+  // treated as a header when A1 is actually "SKU"; a leftover data row
+  // in A1 is included in the prune so it cannot sit forever above a gap.
   var lastRow = sheet.getLastRow();
-  var dataRowCount = lastRow > 1 ? lastRow - 1 : 0;
+  var firstDataRow = 1;
+  var block = [];
+  if (lastRow >= 1) {
+    var allRows = sheet.getRange(1, 1, lastRow, 4).getValues();
+    var headerCell = String(allRows[0][0] === null || allRows[0][0] === undefined ? '' : allRows[0][0]).trim().toLowerCase();
+    if (headerCell === 'sku') firstDataRow = 2;
+    block = firstDataRow === 2 ? allRows.slice(1) : allRows;
+  }
+  var dataRowCount = block.length;
   var existingTrackingIds = {};
   var cutoffMs = now.getTime() - (5 * 24 * 60 * 60 * 1000);
   var deleteRuns = [];
   var keptRowCount = dataRowCount;
 
   if (dataRowCount > 0) {
-    var block = sheet.getRange(2, 1, dataRowCount, 4).getValues();
-
     for (var b = 0; b < block.length; b++) {
-      var sheetRow = b + 2;
+      var sheetRow = b + firstDataRow;
       var tracking = String(block[b][1] === null || block[b][1] === undefined ? '' : block[b][1]).trim();
       if (tracking) existingTrackingIds[tracking] = true;
 
       var rowMs = cellDateToMs(block[b][2]);
-      if (rowMs !== null && rowMs < cutoffMs) {
+      var skuCell = String(block[b][0] === null || block[b][0] === undefined ? '' : block[b][0]).trim();
+      var timeCell = block[b][3];
+      var timeEmpty = timeCell === null || timeCell === undefined || timeCell === '' || (typeof timeCell === 'string' && timeCell.trim() === '');
+      var isBlankRow = !skuCell && !tracking && rowMs === null && timeEmpty;
+      // Delete expired dated rows and truly empty leftover rows (clearContent
+      // gaps). Rows with data but no parseable date are kept.
+      if (isBlankRow || (rowMs !== null && rowMs < cutoffMs)) {
         // Extend the current run when this row is directly below the last one.
         var lastRun = deleteRuns.length - 1;
         if (lastRun >= 0 && deleteRuns[lastRun].end === sheetRow - 1) {
@@ -1984,16 +2067,21 @@ function appendDailyParchiSkuPrintsInternal(pairs, useYesterdayDate, deferFlush)
       }
     }
 
-    // Remove each contiguous run in a single call. Rows are appended
-    // chronologically, so expired rows are normally one run at the top and
-    // this collapses to exactly one deleteRows() call.
+    // Remove each contiguous run in a single call. Expired rows plus any
+    // leftover blank gap usually collapse to a small number of deleteRows()
+    // calls.
+    // Sheets refuses to delete every row of a tab; keep one spare row when the
+    // whole tab would be pruned (row 1 is no longer protected as a header).
+    var totalToDelete = 0;
+    for (var t = 0; t < deleteRuns.length; t++) totalToDelete += deleteRuns[t].end - deleteRuns[t].start + 1;
+    if (totalToDelete > 0 && totalToDelete >= sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
     for (var d = deleteRuns.length - 1; d >= 0; d--) {
       var run = deleteRuns[d];
       sheet.deleteRows(run.start, run.end - run.start + 1);
     }
     if (deleteRuns.length > 0) {
       var deletedCount = dataRowCount - keptRowCount;
-      Logger.log('Deleted ' + deletedCount + ' row(s) older than 5 days from ' + sheetName + ' in ' + deleteRuns.length + ' batch(es)');
+      Logger.log('Deleted ' + deletedCount + ' row(s) older than 5 days or blank from ' + sheetName + ' in ' + deleteRuns.length + ' batch(es)');
     }
   }
 
@@ -2020,10 +2108,10 @@ function appendDailyParchiSkuPrintsInternal(pairs, useYesterdayDate, deferFlush)
     };
   }
 
-  // Append only unique rows directly below the surviving data. Header sits on
-  // row 1 and only non-expired rows remain, so the offset is known without
-  // another getLastDataRow() scan.
-  var startRow = keptRowCount + 2;
+  // Append only unique rows directly below the surviving data. After blanks
+  // and expired rows are removed, the next row is firstDataRow + keptRowCount,
+  // so the offset is known without another getLastDataRow() scan.
+  var startRow = keptRowCount + firstDataRow;
   sheet.getRange(startRow, 1, uniqueRows.length, 4).setValues(uniqueRows);
 
   if (!deferFlush) SpreadsheetApp.flush();
@@ -2037,6 +2125,366 @@ function appendDailyParchiSkuPrintsInternal(pairs, useYesterdayDate, deferFlush)
     duplicatesSkipped: duplicateCount
   };
 }
+
+// ============================================
+// SKU TO PDF (DRIVE) AUTOMATION ENDPOINTS
+// Browser-compatible SKU automation with Google Drive PDF management
+// ============================================
+
+/**
+ * Handles the writeOrdersAndGetStockAnalysis action for browser-based SKU automation.
+ * Clears ORDERS!A2:A, writes SKUs, flushes, waits for pivot recalculation, reads STOCK ANALYSIS!C:D.
+ * 
+ * @param {Object} data - Contains skus array and optional waitTimeSeconds
+ * @returns {Object} JSON response with filtered non-stock SKUs and quantities
+ */
+function handleWriteOrdersAndGetStockAnalysis(data) {
+  try {
+    var skus = Array.isArray(data.skus) ? data.skus : [];
+    var waitTimeSeconds = (typeof data.waitTimeSeconds === 'number') ? data.waitTimeSeconds : 3;
+    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+
+    if (skus.length > 0) {
+      var ordersSheet = spreadsheet.getSheetByName('ORDERS');
+      if (!ordersSheet) {
+        return jsonResponse({
+          success: false,
+          message: 'ORDERS sheet not found'
+        });
+      }
+
+      // 1. Clear existing data in ORDERS!A2:A
+      var lastRow = ordersSheet.getLastRow();
+      if (lastRow >= 2) {
+        ordersSheet.getRange(2, 1, lastRow - 1, 1).clearContent();
+        Logger.log('Cleared ORDERS!A2:A' + lastRow);
+      }
+
+      // 2. Write new SKUs starting at A2
+      var skuRows = skus.map(function(sku) { return [String(sku).trim()]; });
+      ordersSheet.getRange(2, 1, skuRows.length, 1).setValues(skuRows);
+
+      // 3. Resize sheet to remove extra rows (avoid ghost rows)
+      var desiredRows = 1 + skuRows.length; // Header + data
+      if (ordersSheet.getMaxRows() > desiredRows) {
+        ordersSheet.deleteRows(desiredRows + 1, ordersSheet.getMaxRows() - desiredRows);
+      }
+
+      Logger.log('Wrote ' + skuRows.length + ' SKUs to ORDERS!A2:A');
+
+      // 4. Flush and wait for STOCK ANALYSIS pivot to recalculate
+      SpreadsheetApp.flush();
+      if (waitTimeSeconds > 0) {
+        Utilities.sleep(waitTimeSeconds * 1000);
+      }
+    }
+    
+    // 5. Read STOCK ANALYSIS!C:D and filter non-stock SKUs
+    var stockAnalysisSheet = spreadsheet.getSheetByName('STOCK ANALYSIS');
+    if (!stockAnalysisSheet) {
+      return jsonResponse({
+        success: false,
+        message: 'STOCK ANALYSIS sheet not found'
+      });
+    }
+    
+    var allRows = stockAnalysisSheet.getDataRange().getValues();
+    var filteredSkus = [];
+    
+    // Skip header row (index 0), filter out blank SKUs, Grand Total, and non-positive quantities
+    for (var i = 1; i < allRows.length; i++) {
+      var skuCell = String(allRows[i][2] || '').trim(); // Column C
+      var quantityCell = allRows[i][3]; // Column D
+      
+      // Skip blank SKUs, "Grand Total", and non-positive quantities
+      if (!skuCell || skuCell.toLowerCase() === 'grand total') continue;
+      
+      var quantity = Number(quantityCell);
+      if (isNaN(quantity) || quantity <= 0) continue;
+      
+      filteredSkus.push({
+        sku: skuCell,
+        quantity: quantity
+      });
+    }
+    
+    Logger.log('Filtered ' + filteredSkus.length + ' non-stock SKUs from STOCK ANALYSIS');
+    
+    return jsonResponse({
+      success: true,
+      message: 'Orders written and stock analysis retrieved',
+      skusWritten: skuRows.length,
+      nonStockSkus: filteredSkus
+    });
+    
+  } catch (error) {
+    Logger.log('Error in handleWriteOrdersAndGetStockAnalysis: ' + error.toString());
+    return jsonResponse({
+      success: false,
+      message: 'Error: ' + error.toString()
+    });
+  }
+}
+
+/**
+ * Lists PDF files in a Google Drive folder (recursively if needed).
+ * 
+ * @param {Object} data - Contains folderId
+ * @returns {Object} JSON response with array of PDF file metadata
+ */
+function handleListDriveTestPdfs(data) {
+  try {
+    var folderId = data.folderId || '1LcyWvc48OMt1AdNXNsNiQ_O9yjD1DdGU'; // Default test folder
+    
+    var folder = DriveApp.getFolderById(folderId);
+    var pdfFiles = [];
+    
+    // Recursive function to list PDFs in folder and subfolders
+    function listPdfsInFolder(currentFolder) {
+      var files = currentFolder.getFilesByType(MimeType.PDF);
+      
+      while (files.hasNext()) {
+        var file = files.next();
+        var fileName = file.getName();
+        
+        // Extract SKU key (filename without .pdf extension, normalized)
+        var skuKey = fileName.toLowerCase().replace(/\.pdf$/i, '').replace(/\s+/g, '');
+        
+        pdfFiles.push({
+          id: file.getId(),
+          name: fileName,
+          skuKey: skuKey,
+          size: file.getSize(),
+          mimeType: file.getMimeType(),
+          webViewLink: file.getUrl()
+        });
+      }
+      
+      // Recurse into subfolders
+      var subfolders = currentFolder.getFolders();
+      while (subfolders.hasNext()) {
+        listPdfsInFolder(subfolders.next());
+      }
+    }
+    
+    listPdfsInFolder(folder);
+    
+    Logger.log('Found ' + pdfFiles.length + ' PDF files in Drive folder ' + folderId);
+    
+    return jsonResponse({
+      success: true,
+      message: 'PDFs listed successfully',
+      files: pdfFiles,
+      count: pdfFiles.length
+    });
+    
+  } catch (error) {
+    Logger.log('Error in handleListDriveTestPdfs: ' + error.toString());
+    return jsonResponse({
+      success: false,
+      message: 'Error listing Drive PDFs: ' + error.toString(),
+      files: []
+    });
+  }
+}
+
+/**
+ * Fetches a PDF file from Google Drive and returns it as base64.
+ * 
+ * @param {Object} data - Contains fileId
+ * @returns {Object} JSON response with base64 PDF data
+ */
+function handleGetDrivePdfBase64(data) {
+  try {
+    var fileId = data.fileId;
+    
+    if (!fileId) {
+      return jsonResponse({
+        success: false,
+        message: 'No fileId provided'
+      });
+    }
+    
+    var file = DriveApp.getFileById(fileId);
+    var blob = file.getBlob();
+    var size = blob.getBytes().length;
+    
+    // Size guard: limit to 10MB to avoid memory issues
+    var maxSize = 10 * 1024 * 1024; // 10MB
+    if (size > maxSize) {
+      return jsonResponse({
+        success: false,
+        message: 'File too large: ' + (size / 1024 / 1024).toFixed(2) + 'MB (max 10MB)'
+      });
+    }
+    
+    var base64 = Utilities.base64Encode(blob.getBytes());
+    
+    Logger.log('Fetched PDF ' + file.getName() + ' (' + (size / 1024).toFixed(2) + 'KB) as base64');
+    
+    return jsonResponse({
+      success: true,
+      message: 'PDF fetched successfully',
+      base64: base64,
+      fileName: file.getName(),
+      size: size
+    });
+    
+  } catch (error) {
+    Logger.log('Error in handleGetDrivePdfBase64: ' + error.toString());
+    return jsonResponse({
+      success: false,
+      message: 'Error fetching PDF: ' + error.toString()
+    });
+  }
+}
+
+/**
+ * Optional: Syncs expanded PDFs to a Drive output folder.
+ * Trashes old files in the output folder and copies <sku>_1.pdf .. <sku>_N.pdf.
+ * 
+ * @param {Object} data - Contains outputFolderId and expandedPdfs array
+ * @returns {Object} JSON response with sync status
+ */
+function handleSyncDriveOutputFolder(data) {
+  try {
+    var outputFolderId = data.outputFolderId;
+    var expandedPdfs = data.expandedPdfs || []; // Array of {sku, copyIndex, sourceFileId}
+    
+    if (!outputFolderId) {
+      return jsonResponse({
+        success: false,
+        message: 'No outputFolderId provided'
+      });
+    }
+    
+    var outputFolder = DriveApp.getFolderById(outputFolderId);
+    
+    // 1. Trash all existing files in output folder
+    var existingFiles = outputFolder.getFiles();
+    var trashedCount = 0;
+    while (existingFiles.hasNext()) {
+      var file = existingFiles.next();
+      file.setTrashed(true);
+      trashedCount++;
+    }
+    
+    Logger.log('Trashed ' + trashedCount + ' existing files in output folder');
+    
+    // 2. Copy expanded PDFs with <sku>_<index>.pdf naming
+    var copiedCount = 0;
+    for (var i = 0; i < expandedPdfs.length; i++) {
+      var item = expandedPdfs[i];
+      var sourceFile = DriveApp.getFileById(item.sourceFileId);
+      var newFileName = item.sku + '_' + item.copyIndex + '.pdf';
+      
+      sourceFile.makeCopy(newFileName, outputFolder);
+      copiedCount++;
+    }
+    
+    Logger.log('Copied ' + copiedCount + ' expanded PDFs to output folder');
+    
+    return jsonResponse({
+      success: true,
+      message: 'Output folder synced successfully',
+      trashedCount: trashedCount,
+      copiedCount: copiedCount
+    });
+    
+  } catch (error) {
+    Logger.log('Error in handleSyncDriveOutputFolder: ' + error.toString());
+    return jsonResponse({
+      success: false,
+      message: 'Error syncing output folder: ' + error.toString()
+    });
+  }
+}
+
+/**
+ * Update doPost to handle new SKU Drive automation actions
+ */
+var originalDoPost = doPost;
+doPost = function(e) {
+  try {
+    var data;
+    if (e.postData && e.postData.contents) {
+      data = JSON.parse(e.postData.contents);
+    } else if (e.parameter && e.parameter.data) {
+      data = JSON.parse(e.parameter.data);
+    } else {
+      throw new Error('No data received');
+    }
+    
+    Logger.log("doPost action: " + data.action);
+    
+    // New SKU Drive automation actions
+    if (data.action === 'writeOrdersAndGetStockAnalysis') {
+      return handleWriteOrdersAndGetStockAnalysis(data);
+    }
+    
+    if (data.action === 'listDriveTestPdfs') {
+      return handleListDriveTestPdfs(data);
+    }
+    
+    if (data.action === 'getDrivePdfBase64') {
+      return handleGetDrivePdfBase64(data);
+    }
+    
+    if (data.action === 'syncDriveOutputFolder') {
+      return handleSyncDriveOutputFolder(data);
+    }
+    
+    // Fall back to original doPost for existing actions
+    return originalDoPost(e);
+    
+  } catch (error) {
+    Logger.log("Error in doPost: " + error.toString());
+    return jsonResponse({
+      success: false,
+      message: error.toString()
+    });
+  }
+};
+
+/**
+ * Update doGet to handle new SKU Drive automation GET actions
+ */
+var originalDoGet = doGet;
+doGet = function(e) {
+  var action = e.parameter ? e.parameter.action : null;
+  
+  // New actions don't need GET endpoints currently, but keep for future
+  
+  // Fall back to original doGet
+  if (originalDoGet) {
+    return originalDoGet(e);
+  }
+  
+  return jsonResponse({
+    status: 'ok',
+    message: 'JB Creations Stock Update API with SKU Drive Automation',
+    timestamp: new Date().toISOString(),
+    availableActions: [
+      'deductStock', 
+      'savePriorityLabels', 
+      'getPriorityLabels', 
+      'saveLabelCriteria', 
+      'getLabelCriteria', 
+      'saveAppConfig', 
+      'getAppConfig', 
+      'appendFbfOrders', 
+      'saveSkuList', 
+      'getSkuList', 
+      'appendDailyParchiSkuPrints', 
+      'processFbfOrders', 
+      'syncConsolidatedToLast30Days',
+      'writeOrdersAndGetStockAnalysis',
+      'listDriveTestPdfs',
+      'getDrivePdfBase64',
+      'syncDriveOutputFolder'
+    ]
+  });
+};
 
 // Node-only export so the stock matcher can be tested outside Apps Script.
 // Apps Script has no `module`, so this block does not run in the sheet.
