@@ -9962,6 +9962,8 @@ async function sendFbfSkuToDailyParchi(automatic = false, precomputed = null) {
 // New tab: SKU to PDF (Drive)
 // ============================================
 
+const SKU_DRIVE_TEST_FOLDER_ID = '1LcyWvc48OMt1AdNXNsNiQ_O9yjD1DdGU';
+
 const skuDriveState = {
     uploadedFiles: [],
     parsedSkus: {
@@ -9972,570 +9974,561 @@ const skuDriveState = {
     },
     nonStockSkus: [],
     drivePdfs: [],
-    pdfCache: new Map(), // Cache base64 PDFs by fileId
-    expandedPdfs: [], // Array of {sku, copyIndex, fileId, thumbnailUrl}
-    viewMode: 'expanded', // 'expanded' or 'grouped'
-    driveFolderId: '1LcyWvc48OMt1AdNXNsNiQ_O9yjD1DdGU'
+    expandedPdfs: [],
+    missingSkus: [],
+    viewMode: 'expanded',
+    driveFolderId: SKU_DRIVE_TEST_FOLDER_ID,
+    thumbCache: new Map(),
+    thumbUrlCache: new Map(),
+    thumbRequests: new Map(),
+    pdfBytesCache: new Map(),
+    running: false
 };
 
-// DOM elements
 const skuDriveFileInput = document.getElementById('skuDriveFileInput');
 const skuDriveUploadArea = document.getElementById('skuDriveUploadArea');
 const skuDriveClearFilesBtn = document.getElementById('skuDriveClearFilesBtn');
-const skuDriveParseBtn = document.getElementById('skuDriveParseBtn');
 const skuDriveFilesList = document.getElementById('skuDriveFilesList');
-const skuDriveParseSummary = document.getElementById('skuDriveParseSummary');
-const skuDriveSyncBtn = document.getElementById('skuDriveSyncBtn');
+const skuDriveProcessBtn = document.getElementById('skuDriveProcessBtn');
 const skuDriveLoadFromSheetBtn = document.getElementById('skuDriveLoadFromSheetBtn');
-const skuDriveSyncStatus = document.getElementById('skuDriveSyncStatus');
-const skuDriveNonStockList = document.getElementById('skuDriveNonStockList');
-const skuDriveFolderId = document.getElementById('skuDriveFolderId');
-const skuDriveFetchPdfsBtn = document.getElementById('skuDriveFetchPdfsBtn');
-const skuDriveFetchStatus = document.getElementById('skuDriveFetchStatus');
+const skuDriveStatus = document.getElementById('skuDriveStatus');
+const skuDriveCounts = document.getElementById('skuDriveCounts');
 const skuDriveMissingSkus = document.getElementById('skuDriveMissingSkus');
+const skuDriveResults = document.getElementById('skuDriveResults');
 const skuDrivePdfGrid = document.getElementById('skuDrivePdfGrid');
 const skuDriveToggleViewBtn = document.getElementById('skuDriveToggleViewBtn');
-const skuDriveActionsSection = document.getElementById('skuDriveActionsSection');
 const skuDriveDownloadMergedBtn = document.getElementById('skuDriveDownloadMergedBtn');
 const skuDriveDownloadZipBtn = document.getElementById('skuDriveDownloadZipBtn');
 const skuDrivePrintBtn = document.getElementById('skuDrivePrintBtn');
-const skuDriveOutputFolderId = document.getElementById('skuDriveOutputFolderId');
-const skuDriveExportToDriveBtn = document.getElementById('skuDriveExportToDriveBtn');
 const skuDriveActionStatus = document.getElementById('skuDriveActionStatus');
 
-// Load Drive folder ID from localStorage
-if (localStorage.getItem('skuDriveFolderId')) {
-    skuDriveFolderId.value = localStorage.getItem('skuDriveFolderId');
-    skuDriveState.driveFolderId = localStorage.getItem('skuDriveFolderId');
+let skuDriveJsZipPromise = null;
+
+function skuDriveSetStatus(text, isError = false) {
+    if (!skuDriveStatus) return;
+    skuDriveStatus.hidden = false;
+    skuDriveStatus.textContent = text;
+    skuDriveStatus.classList.toggle('is-error', !!isError);
 }
 
-// Save Drive folder ID to localStorage
-skuDriveFolderId.addEventListener('change', () => {
-    skuDriveState.driveFolderId = skuDriveFolderId.value.trim();
-    localStorage.setItem('skuDriveFolderId', skuDriveState.driveFolderId);
-});
+function skuDriveSetActionStatus(text, isError = false) {
+    if (!skuDriveActionStatus) return;
+    skuDriveActionStatus.textContent = text || '';
+    skuDriveActionStatus.classList.toggle('is-error', !!isError);
+}
 
-// Step 1: File Upload & Parsing
-skuDriveUploadArea.addEventListener('click', () => skuDriveFileInput.click());
-skuDriveUploadArea.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    skuDriveUploadArea.style.borderColor = '#4a90d9';
-});
-skuDriveUploadArea.addEventListener('dragleave', () => {
-    skuDriveUploadArea.style.borderColor = '#e0e0e0';
-});
-skuDriveUploadArea.addEventListener('drop', (e) => {
-    e.preventDefault();
-    skuDriveUploadArea.style.borderColor = '#e0e0e0';
-    handleSkuDriveFiles(e.dataTransfer.files);
-});
+function skuDriveSetRunning(running) {
+    skuDriveState.running = !!running;
+    if (skuDriveProcessBtn) {
+        skuDriveProcessBtn.disabled = !!running || skuDriveState.uploadedFiles.length === 0;
+    }
+    if (skuDriveLoadFromSheetBtn) skuDriveLoadFromSheetBtn.disabled = !!running;
+}
 
-skuDriveFileInput.addEventListener('change', (e) => {
-    handleSkuDriveFiles(e.target.files);
-});
+function skuDriveSetActionsBusy(busy) {
+    const buttons = [
+        skuDriveDownloadMergedBtn,
+        skuDriveDownloadZipBtn,
+        skuDrivePrintBtn,
+        skuDriveToggleViewBtn
+    ];
+    buttons.forEach(button => {
+        if (button) button.disabled = !!busy;
+    });
+}
 
-skuDriveClearFilesBtn.addEventListener('click', () => {
-    skuDriveState.uploadedFiles = [];
-    skuDriveFileInput.value = '';
-    skuDriveFilesList.style.display = 'none';
-    skuDriveClearFilesBtn.style.display = 'none';
-    skuDriveParseBtn.disabled = true;
-    skuDriveParseSummary.style.display = 'none';
-});
+function skuDriveDateStamp() {
+    const now = new Date();
+    const pad = value => String(value).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
 
-skuDriveParseBtn.addEventListener('click', parseSkuDriveFiles);
-skuDriveSyncBtn.addEventListener('click', syncSkuDriveToSheets);
-skuDriveLoadFromSheetBtn.addEventListener('click', loadSkuDriveFromSheetOnly);
-skuDriveFetchPdfsBtn.addEventListener('click', fetchSkuDrivePdfs);
-skuDriveToggleViewBtn.addEventListener('click', toggleSkuDrivePdfView);
-skuDriveDownloadMergedBtn.addEventListener('click', downloadSkuDriveMergedPdf);
-skuDriveDownloadZipBtn.addEventListener('click', downloadSkuDriveZip);
-skuDrivePrintBtn.addEventListener('click', printSkuDrivePdfs);
-skuDriveExportToDriveBtn.addEventListener('click', exportSkuDriveToDrive);
+function skuDriveDownloadBlob(blob, fileName) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+function skuDriveNormalizeSku(sku) {
+    return String(sku || '').toLowerCase().replace(/\s+/g, '').replace(/^jb-/, '');
+}
+
+// Upload
+if (skuDriveUploadArea) {
+    skuDriveUploadArea.addEventListener('click', event => {
+        if (event.target.closest('button') || event.target.closest('.sku-drive-file-names')) return;
+        if (skuDriveFileInput) skuDriveFileInput.click();
+    });
+    skuDriveUploadArea.addEventListener('dragover', event => {
+        event.preventDefault();
+        skuDriveUploadArea.classList.add('is-dragging');
+    });
+    skuDriveUploadArea.addEventListener('dragleave', () => {
+        skuDriveUploadArea.classList.remove('is-dragging');
+    });
+    skuDriveUploadArea.addEventListener('drop', event => {
+        event.preventDefault();
+        skuDriveUploadArea.classList.remove('is-dragging');
+        handleSkuDriveFiles(event.dataTransfer.files);
+    });
+}
+
+if (skuDriveFileInput) {
+    skuDriveFileInput.addEventListener('change', event => {
+        handleSkuDriveFiles(event.target.files);
+        event.target.value = '';
+    });
+}
+
+if (skuDriveClearFilesBtn) {
+    skuDriveClearFilesBtn.addEventListener('click', event => {
+        event.stopPropagation();
+        skuDriveState.uploadedFiles = [];
+        if (skuDriveFileInput) skuDriveFileInput.value = '';
+        renderSkuDriveFilesList();
+        skuDriveSetStatus('Files cleared.');
+    });
+}
+
+if (skuDriveProcessBtn) {
+    skuDriveProcessBtn.addEventListener('click', () => runSkuDriveProcess(false));
+}
+if (skuDriveLoadFromSheetBtn) {
+    skuDriveLoadFromSheetBtn.addEventListener('click', () => runSkuDriveProcess(true));
+}
+if (skuDriveToggleViewBtn) skuDriveToggleViewBtn.addEventListener('click', toggleSkuDrivePdfView);
+if (skuDriveDownloadMergedBtn) skuDriveDownloadMergedBtn.addEventListener('click', downloadSkuDriveMergedPdf);
+if (skuDriveDownloadZipBtn) skuDriveDownloadZipBtn.addEventListener('click', downloadSkuDriveZip);
+if (skuDrivePrintBtn) skuDrivePrintBtn.addEventListener('click', printSkuDrivePdfs);
 
 function handleSkuDriveFiles(files) {
     const validExtensions = ['.xlsx', '.xls', '.csv', '.txt'];
-    const newFiles = Array.from(files).filter(file => {
+    const newFiles = Array.from(files || []).filter(file => {
         const ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
         return validExtensions.includes(ext);
     });
-    
+
     if (newFiles.length === 0) {
-        alert('⚠️ Please upload files with extensions: .xlsx, .xls, .csv, or .txt');
+        skuDriveSetStatus('Choose .xlsx, .xls, .csv or .txt files.', true);
         return;
     }
-    
+
     skuDriveState.uploadedFiles = [...skuDriveState.uploadedFiles, ...newFiles];
     renderSkuDriveFilesList();
-    skuDriveClearFilesBtn.style.display = 'inline-block';
-    skuDriveParseBtn.disabled = false;
+    skuDriveSetStatus(`${newFiles.length} file(s) added.`);
 }
 
 function renderSkuDriveFilesList() {
+    if (!skuDriveFilesList) return;
     skuDriveFilesList.innerHTML = '';
-    skuDriveFilesList.style.display = 'block';
-    
-    skuDriveState.uploadedFiles.forEach((file, index) => {
-        const fileDiv = document.createElement('div');
-        fileDiv.className = 'sku-drive-file-item';
-        fileDiv.innerHTML = `
-            <span>${file.name}</span>
-            <span class="sku-drive-file-size">${(file.size / 1024).toFixed(2)} KB</span>
-            <button class="btn btn-secondary" onclick="removeSkuDriveFile(${index})">Remove</button>
-        `;
-        skuDriveFilesList.appendChild(fileDiv);
-    });
-}
 
-function removeSkuDriveFile(index) {
-    skuDriveState.uploadedFiles.splice(index, 1);
-    renderSkuDriveFilesList();
-    
-    if (skuDriveState.uploadedFiles.length === 0) {
-        skuDriveFilesList.style.display = 'none';
-        skuDriveClearFilesBtn.style.display = 'none';
-        skuDriveParseBtn.disabled = true;
+    skuDriveState.uploadedFiles.forEach(file => {
+        const item = document.createElement('span');
+        item.className = 'sku-drive-file-name';
+        item.textContent = file.name;
+        item.title = file.name;
+        skuDriveFilesList.appendChild(item);
+    });
+
+    skuDriveFilesList.hidden = skuDriveState.uploadedFiles.length === 0;
+    if (skuDriveClearFilesBtn) skuDriveClearFilesBtn.hidden = skuDriveState.uploadedFiles.length === 0;
+    if (skuDriveProcessBtn) {
+        skuDriveProcessBtn.disabled = skuDriveState.running || skuDriveState.uploadedFiles.length === 0;
     }
 }
 
 // File type detection (matching Python script logic)
 function identifySkuDriveFileType(filename) {
     const lowerName = filename.toLowerCase();
-    
+
     // Meesho: orders_ + date pattern
     if (lowerName.includes('orders_') && /\d{4}-\d{2}-\d{2}/.test(lowerName)) {
         return 'Meesho';
     }
-    
+
     // Flipkart: order-csv
     if (lowerName.includes('order-csv')) {
         return 'Flipkart';
     }
-    
+
     // Amazon: 10+ digit filename.txt
     if (/^\d{10,}\.txt$/i.test(filename)) {
         return 'Amazon';
     }
-    
+
     return 'Unknown';
 }
 
-// Parse order files
+// Parse order files, keeping the original platform order: Meesho, Flipkart, Amazon.
 async function parseSkuDriveFiles() {
-    skuDriveParseBtn.disabled = true;
-    skuDriveParseBtn.textContent = '⏳ Parsing...';
-    skuDriveParseSummary.style.display = 'block';
-    skuDriveParseSummary.innerHTML = '<p>Parsing files...</p>';
-    
     const meeshoSkus = [];
     const flipkartSkus = [];
     const amazonSkus = [];
-    const skippedFiles = [];
-    
+
     const possibleSkuColumns = ['sku', 'product id', 'item code', 'seller sku', 'order item sku'];
     const meeshoCreditColumn = 'reason for credit entry';
     const meeshoFilterReasons = ['pending', 'hold'];
-    
-    try {
-        for (const file of skuDriveState.uploadedFiles) {
-            const fileType = identifySkuDriveFileType(file.name);
-            
-            try {
-                let data = null;
-                const extension = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
-                
-                if (extension === '.xlsx' || extension === '.xls') {
-                    // Read Excel file
-                    const buffer = await file.arrayBuffer();
-                    const workbook = XLSX.read(buffer, { type: 'array' });
-                    const sheetName = workbook.SheetNames[0];
-                    data = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName]);
-                } else if (extension === '.csv') {
-                    // Read CSV file
-                    const text = await file.text();
-                    const workbook = XLSX.read(text, { type: 'string' });
-                    const sheetName = workbook.SheetNames[0];
-                    data = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName]);
-                } else if (extension === '.txt') {
-                    // Read TXT file (TSV or CSV)
-                    const text = await file.text();
-                    const workbook = XLSX.read(text, { type: 'string', raw: true });
-                    const sheetName = workbook.SheetNames[0];
-                    data = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName]);
-                }
-                
-                if (!data || data.length === 0) {
-                    skippedFiles.push({ file: file.name, reason: 'No data found' });
-                    continue;
-                }
-                
-                // Find SKU column (case-insensitive)
-                const columns = Object.keys(data[0]);
-                const columnsLower = columns.map(c => c.toLowerCase());
-                let skuColumn = null;
-                
-                for (const possibleCol of possibleSkuColumns) {
-                    const index = columnsLower.indexOf(possibleCol);
-                    if (index !== -1) {
-                        skuColumn = columns[index];
-                        break;
-                    }
-                }
-                
-                if (!skuColumn) {
-                    skippedFiles.push({ file: file.name, reason: 'No SKU column found' });
-                    continue;
-                }
-                
-                // Extract SKUs based on file type
-                let fileSku = [];
-                
-                if (fileType === 'Meesho') {
-                    // Find credit entry column
-                    const creditIndex = columnsLower.indexOf(meeshoCreditColumn);
-                    if (creditIndex === -1) {
-                        skippedFiles.push({ file: file.name, reason: 'Meesho credit entry column not found' });
-                        continue;
-                    }
-                    
-                    const creditColumn = columns[creditIndex];
-                    
-                    // Filter by credit entry reasons
-                    const filtered = data.filter(row => {
-                        const creditValue = String(row[creditColumn] || '').trim().toLowerCase();
-                        return meeshoFilterReasons.includes(creditValue);
-                    });
-                    
-                    fileSkus = filtered.map(row => String(row[skuColumn] || '').trim()).filter(s => s);
-                    meeshoSkus.push(...fileSkus);
-                } else {
-                    // Flipkart or Amazon: extract all non-empty SKUs
-                    fileSkus = data.map(row => String(row[skuColumn] || '').trim()).filter(s => s);
-                    
-                    if (fileType === 'Flipkart') {
-                        flipkartSkus.push(...fileSkus);
-                    } else if (fileType === 'Amazon') {
-                        amazonSkus.push(...fileSkus);
-                    } else {
-                        // Unknown type, add to Amazon as fallback
-                        amazonSkus.push(...fileSkus);
-                    }
-                }
-                
-            } catch (error) {
-                console.error('Error parsing file:', file.name, error);
-                skippedFiles.push({ file: file.name, reason: error.message });
+
+    for (const file of skuDriveState.uploadedFiles) {
+        const fileType = identifySkuDriveFileType(file.name);
+
+        try {
+            let data = null;
+            const extension = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
+
+            if (extension === '.xlsx' || extension === '.xls') {
+                const buffer = await file.arrayBuffer();
+                const workbook = XLSX.read(buffer, { type: 'array' });
+                const sheetName = workbook.SheetNames[0];
+                data = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName]);
+            } else if (extension === '.csv') {
+                const text = await file.text();
+                const workbook = XLSX.read(text, { type: 'string' });
+                const sheetName = workbook.SheetNames[0];
+                data = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName]);
+            } else if (extension === '.txt') {
+                const text = await file.text();
+                const workbook = XLSX.read(text, { type: 'string', raw: true });
+                const sheetName = workbook.SheetNames[0];
+                data = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName]);
             }
+
+            if (!data || data.length === 0) {
+                console.warn('Skipping empty SKU Drive file:', file.name);
+                continue;
+            }
+
+            const columns = Object.keys(data[0]);
+            const columnsLower = columns.map(c => c.toLowerCase());
+            let skuColumn = null;
+
+            for (const possibleCol of possibleSkuColumns) {
+                const index = columnsLower.indexOf(possibleCol);
+                if (index !== -1) {
+                    skuColumn = columns[index];
+                    break;
+                }
+            }
+
+            if (!skuColumn) {
+                console.warn('No SKU column found in SKU Drive file:', file.name);
+                continue;
+            }
+
+            let fileSkus = [];
+
+            if (fileType === 'Meesho') {
+                const creditIndex = columnsLower.indexOf(meeshoCreditColumn);
+                if (creditIndex === -1) {
+                    console.warn('Meesho credit entry column not found in:', file.name);
+                    continue;
+                }
+
+                const creditColumn = columns[creditIndex];
+                const filtered = data.filter(row => {
+                    const creditValue = String(row[creditColumn] || '').trim().toLowerCase();
+                    return meeshoFilterReasons.includes(creditValue);
+                });
+
+                fileSkus = filtered.map(row => String(row[skuColumn] || '').trim()).filter(s => s);
+                meeshoSkus.push(...fileSkus);
+            } else {
+                fileSkus = data.map(row => String(row[skuColumn] || '').trim()).filter(s => s);
+
+                if (fileType === 'Flipkart') {
+                    flipkartSkus.push(...fileSkus);
+                } else {
+                    amazonSkus.push(...fileSkus);
+                }
+            }
+        } catch (error) {
+            console.error('Error parsing SKU Drive file:', file.name, error);
         }
-        
-        // Combine in order: Meesho, Flipkart, Amazon
-        const allSkus = [...meeshoSkus, ...flipkartSkus, ...amazonSkus];
-        
-        skuDriveState.parsedSkus = {
-            meesho: meeshoSkus,
-            flipkart: flipkartSkus,
-            amazon: amazonSkus,
-            all: allSkus
-        };
-        
-        // Render summary
-        let summaryHtml = `
-            <h4>✅ Parsing Complete</h4>
-            <div class="sku-drive-summary-grid">
-                <div class="stat-item">
-                    <span class="stat-value">${meeshoSkus.length}</span>
-                    <span class="stat-label">Meesho SKUs</span>
-                </div>
-                <div class="stat-item">
-                    <span class="stat-value">${flipkartSkus.length}</span>
-                    <span class="stat-label">Flipkart SKUs</span>
-                </div>
-                <div class="stat-item">
-                    <span class="stat-value">${amazonSkus.length}</span>
-                    <span class="stat-label">Amazon SKUs</span>
-                </div>
-                <div class="stat-item">
-                    <span class="stat-value">${allSkus.length}</span>
-                    <span class="stat-label">Total SKUs</span>
-                </div>
-            </div>
-        `;
-        
-        if (skippedFiles.length > 0) {
-            summaryHtml += '<h5>⚠️ Skipped Files:</h5><ul>';
-            skippedFiles.forEach(item => {
-                summaryHtml += `<li>${item.file}: ${item.reason}</li>`;
-            });
-            summaryHtml += '</ul>';
-        }
-        
-        skuDriveParseSummary.innerHTML = summaryHtml;
-        skuDriveSyncBtn.disabled = allSkus.length === 0;
-        
-    } catch (error) {
-        console.error('Error parsing files:', error);
-        skuDriveParseSummary.innerHTML = `<p>❌ Error: ${error.message}</p>`;
-    } finally {
-        skuDriveParseBtn.disabled = false;
-        skuDriveParseBtn.textContent = '🔍 Parse Order Files';
     }
+
+    const allSkus = [...meeshoSkus, ...flipkartSkus, ...amazonSkus];
+    skuDriveState.parsedSkus = {
+        meesho: meeshoSkus,
+        flipkart: flipkartSkus,
+        amazon: amazonSkus,
+        all: allSkus
+    };
+    return allSkus;
 }
 
-// Step 2: Sync to Sheets
-async function syncSkuDriveToSheets() {
+// One-click pipeline: parse (optional), write orders, list Drive PDFs, render grid.
+async function runSkuDriveProcess(fromSheet) {
+    if (skuDriveState.running) return;
+
     if (!GOOGLE_SHEETS_CONFIG.webAppUrl) {
-        alert('⚠️ Google Sheets is not configured. Please configure it first.');
+        skuDriveSetStatus('Google Sheets is not configured.', true);
         return;
     }
-    
-    if (skuDriveState.parsedSkus.all.length === 0) {
-        alert('⚠️ No SKUs parsed. Please parse order files first.');
+    if (!fromSheet && skuDriveState.uploadedFiles.length === 0) {
+        skuDriveSetStatus('Choose order files first, or use Load from Sheet.', true);
         return;
     }
-    
-    skuDriveSyncBtn.disabled = true;
-    skuDriveSyncBtn.textContent = '⏳ Syncing...';
-    skuDriveSyncStatus.style.display = 'block';
-    skuDriveSyncStatus.innerHTML = '<p>Writing SKUs to ORDERS sheet and fetching non-stock items...</p>';
-    
+
+    skuDriveSetRunning(true);
+    if (skuDriveCounts) skuDriveCounts.hidden = true;
+    if (skuDriveMissingSkus) skuDriveMissingSkus.hidden = true;
+    if (skuDriveResults) skuDriveResults.hidden = true;
+    skuDriveSetActionStatus('');
+
     try {
-        const result = await postToSheets({
+        let skus = [];
+
+        if (fromSheet) {
+            skuDriveState.parsedSkus = { meesho: [], flipkart: [], amazon: [], all: [] };
+        } else {
+            skuDriveSetStatus('Reading files...');
+            skus = await parseSkuDriveFiles();
+            if (skus.length === 0) {
+                skuDriveSetStatus('No SKUs found in the uploaded files.', true);
+                return;
+            }
+            renderSkuDriveCounts();
+        }
+
+        skuDriveSetStatus('Updating sheet...');
+        const sheetResult = await postToSheets({
             action: 'writeOrdersAndGetStockAnalysis',
-            skus: skuDriveState.parsedSkus.all,
-            waitTimeSeconds: 3
+            skus,
+            waitTimeSeconds: fromSheet ? 0 : 3
         });
-        
-        if (!result.success) {
-            throw new Error(result.message || 'Unknown error');
+        if (!sheetResult || !sheetResult.success) {
+            throw new Error((sheetResult && sheetResult.message) || 'Sheet update failed');
         }
-        
-        skuDriveState.nonStockSkus = result.nonStockSkus || [];
-        
-        skuDriveSyncStatus.innerHTML = `<p>✅ Synced! ${result.skusWritten} SKUs written, ${skuDriveState.nonStockSkus.length} non-stock SKUs found.</p>`;
-        
-        renderNonStockSkusList();
-        skuDriveFetchPdfsBtn.disabled = skuDriveState.nonStockSkus.length === 0;
-        
-    } catch (error) {
-        console.error('Error syncing to sheets:', error);
-        skuDriveSyncStatus.innerHTML = `<p>❌ Error: ${error.message}</p>`;
-    } finally {
-        skuDriveSyncBtn.disabled = false;
-        skuDriveSyncBtn.textContent = '📤 Sync to Sheets & Fetch Non-Stock';
-    }
-}
+        skuDriveState.nonStockSkus = sheetResult.nonStockSkus || [];
 
-// Load from sheet only (without uploading files)
-async function loadSkuDriveFromSheetOnly() {
-    if (!GOOGLE_SHEETS_CONFIG.webAppUrl) {
-        alert('⚠️ Google Sheets is not configured. Please configure it first.');
-        return;
-    }
-    
-    skuDriveLoadFromSheetBtn.disabled = true;
-    skuDriveLoadFromSheetBtn.textContent = '⏳ Loading...';
-    skuDriveSyncStatus.style.display = 'block';
-    skuDriveSyncStatus.innerHTML = '<p>Reading STOCK ANALYSIS sheet...</p>';
-    
-    try {
-        // We'll use a simple GET request to fetch current STOCK ANALYSIS data
-        // For now, we'll reuse the sync endpoint with empty SKUs to just read
-        const result = await postToSheets({
-            action: 'writeOrdersAndGetStockAnalysis',
-            skus: [], // Empty, so it won't write anything
-            waitTimeSeconds: 0
-        });
-        
-        if (!result.success) {
-            throw new Error(result.message || 'Unknown error');
-        }
-        
-        skuDriveState.nonStockSkus = result.nonStockSkus || [];
-        
-        skuDriveSyncStatus.innerHTML = `<p>✅ Loaded! ${skuDriveState.nonStockSkus.length} non-stock SKUs found in STOCK ANALYSIS.</p>`;
-        
-        renderNonStockSkusList();
-        skuDriveFetchPdfsBtn.disabled = skuDriveState.nonStockSkus.length === 0;
-        
-    } catch (error) {
-        console.error('Error loading from sheet:', error);
-        skuDriveSyncStatus.innerHTML = `<p>❌ Error: ${error.message}</p>`;
-    } finally {
-        skuDriveLoadFromSheetBtn.disabled = false;
-        skuDriveLoadFromSheetBtn.textContent = '📥 Load from Sheet Only';
-    }
-}
-
-function renderNonStockSkusList() {
-    skuDriveNonStockList.style.display = 'block';
-    skuDriveNonStockList.innerHTML = `
-        <h4>📦 Non-Stock SKUs (${skuDriveState.nonStockSkus.length})</h4>
-        <div class="sku-drive-sku-chips">
-            ${skuDriveState.nonStockSkus.map(item => `
-                <span class="sku-drive-sku-chip">${item.sku} <strong>×${item.quantity}</strong></span>
-            `).join('')}
-        </div>
-    `;
-}
-
-// Step 3: Fetch PDFs from Drive
-async function fetchSkuDrivePdfs() {
-    if (!GOOGLE_SHEETS_CONFIG.webAppUrl) {
-        alert('⚠️ Google Sheets is not configured. Please configure it first.');
-        return;
-    }
-    
-    if (skuDriveState.nonStockSkus.length === 0) {
-        alert('⚠️ No non-stock SKUs to fetch PDFs for.');
-        return;
-    }
-    
-    skuDriveFetchPdfsBtn.disabled = true;
-    skuDriveFetchPdfsBtn.textContent = '⏳ Fetching...';
-    skuDriveFetchStatus.style.display = 'block';
-    skuDriveFetchStatus.innerHTML = '<p>Listing PDFs in Drive folder...</p>';
-    
-    try {
-        // 1. List PDFs in Drive folder
+        skuDriveSetStatus('Listing Drive PDFs...');
         const listResult = await postToSheets({
             action: 'listDriveTestPdfs',
             folderId: skuDriveState.driveFolderId
         });
-        
-        if (!listResult.success) {
-            throw new Error(listResult.message || 'Failed to list Drive PDFs');
+        if (!listResult || !listResult.success) {
+            throw new Error((listResult && listResult.message) || 'Could not list Drive PDFs');
         }
-        
         skuDriveState.drivePdfs = listResult.files || [];
-        
-        skuDriveFetchStatus.innerHTML = `<p>Found ${skuDriveState.drivePdfs.length} PDFs in Drive. Matching SKUs...</p>`;
-        
-        // 2. Match SKUs to PDFs and expand by quantity
-        const expandedPdfs = [];
-        const missingSkus = [];
-        
-        for (const item of skuDriveState.nonStockSkus) {
-            const normalizedSku = item.sku.toLowerCase().replace(/\s+/g, '').replace(/^jb-/, '');
-            const matchedPdf = skuDriveState.drivePdfs.find(pdf => {
-                const normalizedPdfKey = pdf.skuKey.replace(/^jb-/, '');
-                return normalizedPdfKey === normalizedSku;
-            });
-            
-            if (matchedPdf) {
-                // Expand by quantity
-                for (let i = 1; i <= item.quantity; i++) {
-                    expandedPdfs.push({
-                        sku: item.sku,
-                        copyIndex: i,
-                        fileId: matchedPdf.id,
-                        fileName: matchedPdf.name,
-                        thumbnailUrl: null // Will be generated later
-                    });
-                }
-            } else {
-                missingSkus.push(item);
-            }
-        }
-        
-        skuDriveState.expandedPdfs = expandedPdfs;
-        
-        // Show missing SKUs
-        if (missingSkus.length > 0) {
-            skuDriveMissingSkus.style.display = 'block';
-            skuDriveMissingSkus.innerHTML = `
-                <h4>⚠️ Missing SKUs (${missingSkus.length})</h4>
-                <p>The following SKUs were not found in the Drive folder:</p>
-                <div class="sku-drive-sku-chips">
-                    ${missingSkus.map(item => `
-                        <span class="sku-drive-sku-chip" style="background: #ff6b6b; color: white;">${item.sku} ×${item.quantity}</span>
-                    `).join('')}
-                </div>
-            `;
-        }
-        
-        skuDriveFetchStatus.innerHTML = `<p>✅ Matched ${expandedPdfs.length} PDF copies (${missingSkus.length} missing). Generating thumbnails...</p>`;
-        
-        // 3. Fetch and render thumbnails
-        await renderPdfThumbnails();
-        
-        skuDriveFetchStatus.innerHTML = `<p>✅ Done! ${expandedPdfs.length} PDF copies ready.</p>`;
-        skuDriveToggleViewBtn.style.display = 'inline-block';
-        skuDriveActionsSection.style.display = 'block';
-        
+
+        matchSkuDrivePdfs();
+        renderSkuDriveMissingSkus();
+
+        skuDriveSetStatus(`Done — ${skuDriveState.expandedPdfs.length} PDF copies ready.`);
+        if (skuDriveResults) skuDriveResults.hidden = false;
+        renderPdfGrid();
     } catch (error) {
-        console.error('Error fetching Drive PDFs:', error);
-        skuDriveFetchStatus.innerHTML = `<p>❌ Error: ${error.message}</p>`;
+        console.error('SKU Drive processing failed:', error);
+        skuDriveSetStatus(error.message || 'Processing failed.', true);
     } finally {
-        skuDriveFetchPdfsBtn.disabled = false;
-        skuDriveFetchPdfsBtn.textContent = '🔄 Fetch PDFs from Drive';
+        skuDriveSetRunning(false);
     }
 }
 
-async function renderPdfThumbnails() {
-    skuDrivePdfGrid.style.display = 'grid';
-    skuDrivePdfGrid.innerHTML = '<p>Rendering thumbnails...</p>';
-    
-    // Fetch unique PDFs and cache them
-    const uniqueFileIds = [...new Set(skuDriveState.expandedPdfs.map(p => p.fileId))];
-    
-    for (const fileId of uniqueFileIds) {
-        if (skuDriveState.pdfCache.has(fileId)) continue;
-        
-        try {
-            const result = await postToSheets({
-                action: 'getDrivePdfBase64',
-                fileId: fileId
-            });
-            
-            if (result.success) {
-                skuDriveState.pdfCache.set(fileId, result.base64);
+function renderSkuDriveCounts() {
+    if (!skuDriveCounts) return;
+    const { meesho, flipkart, amazon } = skuDriveState.parsedSkus;
+    skuDriveCounts.innerHTML = '';
+
+    [
+        ['Meesho', meesho.length],
+        ['Flipkart', flipkart.length],
+        ['Amazon', amazon.length]
+    ].forEach(([platform, count]) => {
+        const item = document.createElement('span');
+        const label = document.createElement('span');
+        label.className = 'sku-drive-count-label';
+        label.textContent = platform;
+        const value = document.createElement('strong');
+        value.textContent = String(count);
+        item.append(label, value);
+        skuDriveCounts.appendChild(item);
+    });
+
+    skuDriveCounts.hidden = false;
+}
+
+function matchSkuDrivePdfs() {
+    const expandedPdfs = [];
+    const missingSkus = [];
+
+    for (const item of skuDriveState.nonStockSkus) {
+        const normalizedSku = skuDriveNormalizeSku(item.sku);
+        const matchedPdf = skuDriveState.drivePdfs.find(pdf => {
+            const pdfSku = pdf.skuKey || String(pdf.name || '').replace(/\.pdf$/i, '');
+            return skuDriveNormalizeSku(pdfSku) === normalizedSku;
+        });
+
+        if (matchedPdf) {
+            for (let i = 1; i <= item.quantity; i++) {
+                expandedPdfs.push({
+                    sku: item.sku,
+                    copyIndex: i,
+                    fileId: matchedPdf.id,
+                    fileName: matchedPdf.name,
+                    thumbnailUrl: null
+                });
             }
-        } catch (error) {
-            console.error('Error fetching PDF:', fileId, error);
+        } else {
+            missingSkus.push(item);
         }
     }
-    
-    // Render thumbnails using PDF.js
-    const thumbnailPromises = skuDriveState.expandedPdfs.map(async (pdf, index) => {
-        const base64 = skuDriveState.pdfCache.get(pdf.fileId);
-        if (!base64) return null;
-        
-        try {
-            const pdfData = atob(base64);
-            const pdfBytes = new Uint8Array(pdfData.length);
-            for (let i = 0; i < pdfData.length; i++) {
-                pdfBytes[i] = pdfData.charCodeAt(i);
-            }
-            
-            const loadingTask = pdfjsLib.getDocument({ data: pdfBytes });
-            const pdfDoc = await loadingTask.promise;
-            const page = await pdfDoc.getPage(1);
-            
-            const scale = 0.5;
-            const viewport = page.getViewport({ scale });
-            
-            const canvas = document.createElement('canvas');
-            const context = canvas.getContext('2d');
-            canvas.width = viewport.width;
-            canvas.height = viewport.height;
-            
-            await page.render({ canvasContext: context, viewport: viewport }).promise;
-            
-            pdf.thumbnailUrl = canvas.toDataURL();
-            return { index, thumbnailUrl: pdf.thumbnailUrl };
-        } catch (error) {
-            console.error('Error rendering thumbnail:', error);
-            return null;
+
+    skuDriveState.expandedPdfs = expandedPdfs;
+    skuDriveState.missingSkus = missingSkus;
+}
+
+function renderSkuDriveMissingSkus() {
+    if (!skuDriveMissingSkus) return;
+    skuDriveMissingSkus.innerHTML = '';
+
+    if (skuDriveState.missingSkus.length === 0) {
+        skuDriveMissingSkus.hidden = true;
+        return;
+    }
+
+    const label = document.createElement('span');
+    label.className = 'sku-drive-missing-label';
+    label.textContent = `Missing SKUs (${skuDriveState.missingSkus.length})`;
+    skuDriveMissingSkus.appendChild(label);
+
+    skuDriveState.missingSkus.forEach(item => {
+        const chip = document.createElement('span');
+        chip.className = 'sku-drive-missing-chip';
+        chip.textContent = `${item.sku} ×${item.quantity}`;
+        chip.title = `${item.sku} — quantity ${item.quantity}`;
+        skuDriveMissingSkus.appendChild(chip);
+    });
+
+    skuDriveMissingSkus.hidden = false;
+}
+
+// Thumbnails: instant Drive image, then Googleusercontent fallback, then lazy PDF render.
+function skuDriveMakeButton(label, title, onClick, className) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className || 'sku-drive-icon-btn';
+    button.textContent = label;
+    button.title = title;
+    button.addEventListener('click', onClick);
+    return button;
+}
+
+function createSkuDriveCard(fileId, sku, title, controls) {
+    const card = document.createElement('div');
+    card.className = 'sku-drive-pdf-card';
+
+    const img = document.createElement('img');
+    img.className = 'sku-drive-thumb sku-drive-thumb-loading';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = sku;
+    img.addEventListener('load', () => {
+        img.classList.remove('sku-drive-thumb-loading');
+        if (!skuDriveState.thumbCache.has(fileId)) {
+            skuDriveState.thumbUrlCache.set(fileId, img.currentSrc || img.src);
         }
     });
-    
-    await Promise.all(thumbnailPromises);
-    
-    // Render grid
-    renderPdfGrid();
+    img.addEventListener('error', () => skuDriveHandleThumbnailError(img, fileId, sku));
+
+    const cachedUrl = skuDriveState.thumbCache.get(fileId) || skuDriveState.thumbUrlCache.get(fileId);
+    if (cachedUrl) {
+        img.src = cachedUrl;
+    } else {
+        img.src = `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w300`;
+    }
+    card.appendChild(img);
+
+    const placeholder = document.createElement('div');
+    placeholder.className = 'sku-drive-no-preview';
+    placeholder.textContent = `No preview\n${sku}`;
+    placeholder.hidden = true;
+    card.appendChild(placeholder);
+
+    const info = document.createElement('div');
+    info.className = 'sku-drive-card-info';
+    const name = document.createElement('div');
+    name.className = 'sku-drive-card-name';
+    name.textContent = title;
+    name.title = title;
+    const actions = document.createElement('div');
+    actions.className = 'sku-drive-card-actions';
+    controls.forEach(control => actions.appendChild(control));
+    info.append(name, actions);
+    card.appendChild(info);
+
+    return card;
+}
+
+function skuDriveHandleThumbnailError(img, fileId, sku) {
+    if (img.dataset.skuDriveStep === 'googleusercontent') {
+        img.dataset.skuDriveStep = 'rendered';
+        skuDriveLoadFallbackThumbnail(fileId, sku).then(url => {
+            if (img.isConnected) img.src = url;
+        }).catch(error => {
+            console.error('No preview available for SKU:', sku, error);
+            img.hidden = true;
+            const card = img.parentElement;
+            if (card) {
+                card.classList.add('sku-drive-card-no-preview');
+                const placeholder = card.querySelector('.sku-drive-no-preview');
+                if (placeholder) placeholder.hidden = false;
+            }
+        });
+        return;
+    }
+
+    if (img.dataset.skuDriveStep === 'rendered') return;
+
+    img.dataset.skuDriveStep = 'googleusercontent';
+    img.src = `https://lh3.googleusercontent.com/d/${fileId}=w300`;
+}
+
+async function skuDriveLoadFallbackThumbnail(fileId, sku) {
+    if (skuDriveState.thumbCache.has(fileId)) return skuDriveState.thumbCache.get(fileId);
+    if (skuDriveState.thumbRequests.has(fileId)) return skuDriveState.thumbRequests.get(fileId);
+
+    const request = (async () => {
+        await ensureSkuDrivePdfBytes([fileId]);
+        const bytes = skuDriveState.pdfBytesCache.get(fileId);
+        if (!bytes) throw new Error(`No PDF bytes for ${sku}`);
+
+        const pdfDoc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+        const page = await pdfDoc.getPage(1);
+        const viewport = page.getViewport({ scale: 0.5 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Canvas is unavailable');
+        await page.render({ canvasContext: context, viewport }).promise;
+
+        const url = canvas.toDataURL('image/jpeg', 0.75);
+        skuDriveState.thumbCache.set(fileId, url);
+        return url;
+    })().finally(() => skuDriveState.thumbRequests.delete(fileId));
+
+    skuDriveState.thumbRequests.set(fileId, request);
+    return request;
 }
 
 function renderPdfGrid() {
+    if (!skuDrivePdfGrid) return;
+    skuDrivePdfGrid.innerHTML = '';
+
+    if (skuDriveState.expandedPdfs.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'sku-drive-empty';
+        empty.textContent = 'No PDFs to show.';
+        skuDrivePdfGrid.appendChild(empty);
+        return;
+    }
+
     if (skuDriveState.viewMode === 'expanded') {
         renderExpandedGrid();
     } else {
@@ -10544,179 +10537,281 @@ function renderPdfGrid() {
 }
 
 function renderExpandedGrid() {
-    skuDrivePdfGrid.innerHTML = '';
-    
     skuDriveState.expandedPdfs.forEach((pdf, index) => {
-        const card = document.createElement('div');
-        card.className = 'sku-drive-pdf-card';
-        card.innerHTML = `
-            <img src="${pdf.thumbnailUrl || 'placeholder.png'}" alt="${pdf.sku}">
-            <div class="sku-drive-pdf-card-info">
-                <strong>${pdf.sku}_${pdf.copyIndex}</strong>
-                <div class="sku-drive-pdf-card-actions">
-                    <button class="btn btn-secondary" onclick="deleteSkuDrivePdfCopy(${index})">🗑️</button>
-                    <button class="btn btn-secondary" onclick="duplicateSkuDrivePdfCopy(${index})">📋</button>
-                </div>
-            </div>
-        `;
-        skuDrivePdfGrid.appendChild(card);
+        const controls = [
+            skuDriveMakeButton('Full Preview', 'Full Preview', () => openSkuDriveFullPreview(pdf.fileId), 'sku-drive-icon-btn'),
+            skuDriveMakeButton('⧉', 'Duplicate this copy', () => duplicateSkuDrivePdfCopy(index)),
+            skuDriveMakeButton('✕', 'Delete this copy', () => deleteSkuDrivePdfCopy(index))
+        ];
+        skuDrivePdfGrid.appendChild(
+            createSkuDriveCard(pdf.fileId, pdf.sku, `${pdf.sku} · #${pdf.copyIndex}`, controls)
+        );
     });
 }
 
 function renderGroupedGrid() {
-    skuDrivePdfGrid.innerHTML = '';
-    
-    // Group by SKU
-    const grouped = {};
+    const grouped = new Map();
     skuDriveState.expandedPdfs.forEach(pdf => {
-        if (!grouped[pdf.sku]) grouped[pdf.sku] = [];
-        grouped[pdf.sku].push(pdf);
+        if (!grouped.has(pdf.sku)) grouped.set(pdf.sku, []);
+        grouped.get(pdf.sku).push(pdf);
     });
-    
-    Object.entries(grouped).forEach(([sku, pdfs]) => {
-        const card = document.createElement('div');
-        card.className = 'sku-drive-pdf-card';
-        card.innerHTML = `
-            <img src="${pdfs[0].thumbnailUrl || 'placeholder.png'}" alt="${sku}">
-            <div class="sku-drive-pdf-card-info">
-                <strong>${sku}</strong>
-                <div class="sku-drive-quantity-controls">
-                    <button class="btn btn-secondary" onclick="adjustSkuDriveQuantity('${sku}', -1)">−</button>
-                    <span>${pdfs.length}</span>
-                    <button class="btn btn-secondary" onclick="adjustSkuDriveQuantity('${sku}', 1)">+</button>
-                </div>
-            </div>
-        `;
+
+    grouped.forEach((pdfs, sku) => {
+        const controls = [
+            skuDriveMakeButton('Full Preview', 'Full Preview', () => openSkuDriveFullPreview(pdfs[0].fileId), 'sku-drive-icon-btn'),
+            skuDriveMakeButton('−', 'Remove one copy', () => adjustSkuDriveQuantity(sku, -1), 'sku-drive-qty-btn'),
+            skuDriveMakeButton('+', 'Add one copy', () => adjustSkuDriveQuantity(sku, 1), 'sku-drive-qty-btn')
+        ];
+        const card = createSkuDriveCard(pdfs[0].fileId, sku, `${sku} · ×${pdfs.length}`, controls);
+        card.classList.add('sku-drive-grouped-card');
         skuDrivePdfGrid.appendChild(card);
     });
 }
 
 function toggleSkuDrivePdfView() {
     skuDriveState.viewMode = skuDriveState.viewMode === 'expanded' ? 'grouped' : 'expanded';
-    skuDriveToggleViewBtn.textContent = skuDriveState.viewMode === 'expanded' ? '🔀 Toggle View (Grouped)' : '🔀 Toggle View (Expanded)';
+    if (skuDriveToggleViewBtn) {
+        skuDriveToggleViewBtn.textContent = skuDriveState.viewMode === 'expanded' ? 'View: Expanded' : 'View: Grouped';
+    }
     renderPdfGrid();
 }
 
 function deleteSkuDrivePdfCopy(index) {
-    if (confirm('Delete this PDF copy?')) {
-        skuDriveState.expandedPdfs.splice(index, 1);
-        renderPdfGrid();
-    }
+    skuDriveState.expandedPdfs.splice(index, 1);
+    renderPdfGrid();
 }
 
 function duplicateSkuDrivePdfCopy(index) {
     const original = skuDriveState.expandedPdfs[index];
-    const maxCopyIndex = Math.max(...skuDriveState.expandedPdfs.filter(p => p.sku === original.sku).map(p => p.copyIndex));
-    skuDriveState.expandedPdfs.push({
-        ...original,
-        copyIndex: maxCopyIndex + 1
-    });
+    if (!original) return;
+    const maxCopyIndex = Math.max(...skuDriveState.expandedPdfs
+        .filter(pdf => pdf.sku === original.sku)
+        .map(pdf => pdf.copyIndex));
+    skuDriveState.expandedPdfs.splice(index + 1, 0, { ...original, copyIndex: maxCopyIndex + 1 });
     renderPdfGrid();
 }
 
 function adjustSkuDriveQuantity(sku, delta) {
-    const skuPdfs = skuDriveState.expandedPdfs.filter(p => p.sku === sku);
-    
-    if (delta < 0 && skuPdfs.length === 1) {
-        alert('Cannot reduce below 1 copy.');
-        return;
-    }
-    
+    const copies = skuDriveState.expandedPdfs.filter(pdf => pdf.sku === sku);
+    if (copies.length === 0) return;
+
     if (delta < 0) {
-        // Remove last copy
-        const lastIndex = skuDriveState.expandedPdfs.findLastIndex(p => p.sku === sku);
+        if (copies.length === 1) {
+            skuDriveSetActionStatus('At least one copy is required.', true);
+            return;
+        }
+        let lastIndex = -1;
+        skuDriveState.expandedPdfs.forEach((pdf, index) => {
+            if (pdf.sku === sku) lastIndex = index;
+        });
         skuDriveState.expandedPdfs.splice(lastIndex, 1);
     } else {
-        // Add copy
-        const template = skuPdfs[0];
-        const maxCopyIndex = Math.max(...skuPdfs.map(p => p.copyIndex));
-        skuDriveState.expandedPdfs.push({
-            ...template,
-            copyIndex: maxCopyIndex + 1
+        const template = copies[0];
+        const maxCopyIndex = Math.max(...copies.map(pdf => pdf.copyIndex));
+        let insertAt = skuDriveState.expandedPdfs.length;
+        skuDriveState.expandedPdfs.forEach((pdf, index) => {
+            if (pdf.sku === sku) insertAt = index + 1;
         });
+        skuDriveState.expandedPdfs.splice(insertAt, 0, { ...template, copyIndex: maxCopyIndex + 1 });
     }
-    
+
+    skuDriveSetActionStatus('');
     renderPdfGrid();
 }
 
-// Step 4: Actions
-async function downloadSkuDriveMergedPdf() {
-    skuDriveDownloadMergedBtn.disabled = true;
-    skuDriveDownloadMergedBtn.textContent = '⏳ Merging...';
-    skuDriveActionStatus.innerHTML = '<p>Merging PDFs...</p>';
-    
-    try {
-        const mergedPdf = await PDFLib.PDFDocument.create();
-        
-        for (const pdf of skuDriveState.expandedPdfs) {
-            const base64 = skuDriveState.pdfCache.get(pdf.fileId);
-            if (!base64) continue;
-            
-            const pdfBytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
-            const srcPdf = await PDFLib.PDFDocument.load(pdfBytes);
-            const pages = await mergedPdf.copyPages(srcPdf, srcPdf.getPageIndices());
-            pages.forEach(page => mergedPdf.addPage(page));
+// Full PDF bytes are only fetched for explicit actions (or thumbnail fallback).
+async function ensureSkuDrivePdfBytes(fileIds, onProgress) {
+    const uniqueIds = [...new Set((fileIds || []).filter(Boolean))];
+    const missingIds = uniqueIds.filter(fileId => !skuDriveState.pdfBytesCache.has(fileId));
+    const total = missingIds.length;
+    let completed = 0;
+    if (onProgress) onProgress(completed, total);
+    if (total === 0) return;
+
+    let cursor = 0;
+    const failures = [];
+    const workers = Array.from({ length: Math.min(5, total) }, async () => {
+        while (cursor < total) {
+            const fileId = missingIds[cursor++];
+            try {
+                const result = await postToSheets({ action: 'getDrivePdfBase64', fileId });
+                if (!result || result.success === false) {
+                    throw new Error((result && result.message) || 'PDF fetch failed');
+                }
+                if (!result.base64) throw new Error('No PDF data returned');
+
+                const binary = atob(result.base64);
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+                skuDriveState.pdfBytesCache.set(fileId, bytes);
+            } catch (error) {
+                failures.push(`${fileId}: ${error.message || error}`);
+                console.error('Error fetching Drive PDF:', fileId, error);
+            }
+            completed += 1;
+            if (onProgress) onProgress(completed, total);
         }
-        
-        const mergedBytes = await mergedPdf.save();
-        const blob = new Blob([mergedBytes], { type: 'application/pdf' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'merged_skus.pdf';
-        a.click();
-        
-        skuDriveActionStatus.innerHTML = '<p>✅ Merged PDF downloaded!</p>';
-        
+    });
+
+    await Promise.all(workers);
+    if (failures.length > 0) {
+        throw new Error(`Could not fetch ${failures.length} PDF(s). ${failures[0]}`);
+    }
+}
+
+async function buildSkuDriveMergedPdf(onProgress) {
+    const copies = skuDriveState.expandedPdfs.slice();
+    await ensureSkuDrivePdfBytes(copies.map(pdf => pdf.fileId), onProgress);
+
+    const mergedPdf = await PDFLib.PDFDocument.create();
+    for (const copy of copies) {
+        const bytes = skuDriveState.pdfBytesCache.get(copy.fileId);
+        if (!bytes) continue;
+        const sourcePdf = await PDFLib.PDFDocument.load(bytes.slice());
+        const pages = await mergedPdf.copyPages(sourcePdf, sourcePdf.getPageIndices());
+        pages.forEach(page => mergedPdf.addPage(page));
+    }
+    return mergedPdf.save();
+}
+
+function loadSkuDriveJsZip() {
+    if (typeof JSZip !== 'undefined') return Promise.resolve(JSZip);
+    if (skuDriveJsZipPromise) return skuDriveJsZipPromise;
+
+    skuDriveJsZipPromise = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+        script.onload = () => {
+            if (typeof JSZip !== 'undefined') resolve(JSZip);
+            else {
+                skuDriveJsZipPromise = null;
+                reject(new Error('JSZip failed to load'));
+            }
+        };
+        script.onerror = () => {
+            skuDriveJsZipPromise = null;
+            reject(new Error('JSZip failed to load'));
+        };
+        document.head.appendChild(script);
+    });
+    return skuDriveJsZipPromise;
+}
+
+async function downloadSkuDriveMergedPdf() {
+    if (skuDriveState.expandedPdfs.length === 0) {
+        skuDriveSetActionStatus('No PDFs to download.', true);
+        return;
+    }
+
+    skuDriveSetActionsBusy(true);
+    try {
+        const bytes = await buildSkuDriveMergedPdf((done, total) => {
+            if (total > 0) skuDriveSetActionStatus(`Fetching PDFs ${done}/${total}...`);
+        });
+        skuDriveDownloadBlob(new Blob([bytes], { type: 'application/pdf' }), `SKU_PDFs_${skuDriveDateStamp()}.pdf`);
+        skuDriveSetActionStatus('Merged PDF downloaded.');
     } catch (error) {
-        console.error('Error merging PDFs:', error);
-        skuDriveActionStatus.innerHTML = `<p>❌ Error: ${error.message}</p>`;
+        console.error('Error merging SKU PDFs:', error);
+        skuDriveSetActionStatus(error.message || 'Could not merge PDFs.', true);
     } finally {
-        skuDriveDownloadMergedBtn.disabled = false;
-        skuDriveDownloadMergedBtn.textContent = '⬇️ Download Merged PDF';
+        skuDriveSetActionsBusy(false);
     }
 }
 
 async function downloadSkuDriveZip() {
-    alert('ZIP download feature coming soon!');
+    if (skuDriveState.expandedPdfs.length === 0) {
+        skuDriveSetActionStatus('No PDFs to download.', true);
+        return;
+    }
+
+    skuDriveSetActionsBusy(true);
+    try {
+        const copies = skuDriveState.expandedPdfs.slice();
+        skuDriveSetActionStatus('Loading ZIP library...');
+        const JSZipLib = await loadSkuDriveJsZip();
+        await ensureSkuDrivePdfBytes(copies.map(pdf => pdf.fileId), (done, total) => {
+            if (total > 0) skuDriveSetActionStatus(`Fetching PDFs ${done}/${total}...`);
+        });
+
+        const zip = new JSZipLib();
+        for (const copy of copies) {
+            const bytes = skuDriveState.pdfBytesCache.get(copy.fileId);
+            if (bytes) zip.file(`${copy.sku}_${copy.copyIndex}.pdf`, bytes);
+        }
+        skuDriveSetActionStatus('Building ZIP...');
+        const blob = await zip.generateAsync({ type: 'blob' });
+        skuDriveDownloadBlob(blob, `SKU_PDFs_${skuDriveDateStamp()}.zip`);
+        skuDriveSetActionStatus('ZIP downloaded.');
+    } catch (error) {
+        console.error('Error creating SKU PDF ZIP:', error);
+        skuDriveSetActionStatus(error.message || 'Could not create ZIP.', true);
+    } finally {
+        skuDriveSetActionsBusy(false);
+    }
 }
 
 async function printSkuDrivePdfs() {
-    alert('Print feature coming soon!');
-}
-
-async function exportSkuDriveToDrive() {
-    if (!skuDriveOutputFolderId.value.trim()) {
-        alert('⚠️ Please enter an output Drive folder ID.');
+    if (skuDriveState.expandedPdfs.length === 0) {
+        skuDriveSetActionStatus('No PDFs to print.', true);
         return;
     }
-    
-    skuDriveExportToDriveBtn.disabled = true;
-    skuDriveExportToDriveBtn.textContent = '⏳ Exporting...';
-    skuDriveActionStatus.innerHTML = '<p>Exporting to Drive...</p>';
-    
+
+    skuDriveSetActionsBusy(true);
     try {
-        const result = await postToSheets({
-            action: 'syncDriveOutputFolder',
-            outputFolderId: skuDriveOutputFolderId.value.trim(),
-            expandedPdfs: skuDriveState.expandedPdfs.map(pdf => ({
-                sku: pdf.sku,
-                copyIndex: pdf.copyIndex,
-                sourceFileId: pdf.fileId
-            }))
+        const bytes = await buildSkuDriveMergedPdf((done, total) => {
+            if (total > 0) skuDriveSetActionStatus(`Fetching PDFs ${done}/${total}...`);
         });
-        
-        if (!result.success) {
-            throw new Error(result.message || 'Export failed');
-        }
-        
-        skuDriveActionStatus.innerHTML = `<p>✅ Exported! ${result.copiedCount} files copied to Drive.</p>`;
-        
+        skuDriveSetActionStatus('Opening print dialog...');
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+        const iframe = document.createElement('iframe');
+        iframe.title = 'SKU PDF print preview';
+        iframe.style.cssText = 'position:fixed;width:0;height:0;border:0;left:-9999px;';
+        iframe.src = url;
+        iframe.onload = () => {
+            try {
+                iframe.contentWindow.focus();
+                iframe.contentWindow.print();
+            } catch (error) {
+                console.error('Error printing SKU PDFs:', error);
+                skuDriveSetActionStatus('Could not open the print dialog.', true);
+            }
+        };
+        document.body.appendChild(iframe);
+        setTimeout(() => {
+            URL.revokeObjectURL(url);
+            iframe.remove();
+        }, 60000);
     } catch (error) {
-        console.error('Error exporting to Drive:', error);
-        skuDriveActionStatus.innerHTML = `<p>❌ Error: ${error.message}</p>`;
+        console.error('Error preparing SKU PDFs for print:', error);
+        skuDriveSetActionStatus(error.message || 'Could not prepare print.', true);
     } finally {
-        skuDriveExportToDriveBtn.disabled = false;
-        skuDriveExportToDriveBtn.textContent = '☁️ Export to Drive';
+        skuDriveSetActionsBusy(false);
+    }
+}
+
+async function openSkuDriveFullPreview(fileId) {
+    if (!fileId) return;
+
+    skuDriveSetActionsBusy(true);
+    try {
+        await ensureSkuDrivePdfBytes([fileId], (done, total) => {
+            if (total > 0) skuDriveSetActionStatus(`Fetching PDFs ${done}/${total}...`);
+        });
+        const bytes = skuDriveState.pdfBytesCache.get(fileId);
+        if (!bytes) throw new Error('No PDF data available');
+
+        const url = URL.createObjectURL(new Blob([bytes.slice()], { type: 'application/pdf' }));
+        const previewWindow = window.open(url, '_blank');
+        if (!previewWindow) {
+            URL.revokeObjectURL(url);
+            throw new Error('Allow popups to open the full preview.');
+        }
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        skuDriveSetActionStatus('Full preview opened.');
+    } catch (error) {
+        console.error('Error opening SKU PDF preview:', error);
+        skuDriveSetActionStatus(error.message || 'Could not open preview.', true);
+    } finally {
+        skuDriveSetActionsBusy(false);
     }
 }
