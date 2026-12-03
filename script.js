@@ -761,6 +761,20 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 function initializeDeviceAccess() {
+    if (!isDesktopApp()) {
+        // Website access is enforced server-side by the Netlify Edge device gate
+        // (approve with authenticator app; manage devices at /_auth/devices).
+        // Drop the old client-side passcode flag and modal so there is no double login.
+        try { localStorage.removeItem(DEVICE_AUTH_STORAGE_KEY); } catch (_) {}
+        if (deviceAuthModal) deviceAuthModal.remove();
+        setAppLockState(false);
+        startApplicationOnce();
+        return;
+    }
+
+    // Desktop (Electron) loads local files, so the Edge gate does not apply: keep the passcode there.
+    document.querySelectorAll('.devices-link').forEach((el) => el.remove());
+
     if (deviceAuthSubmitBtn) {
         deviceAuthSubmitBtn.addEventListener('click', submitDeviceAccessCode);
     }

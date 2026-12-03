@@ -1,0 +1,6 @@
+"$schema" = "https://open-api.netlify.com/netlify.schema.json"
+
+# Server-side device gate: runs before every file on the site.
+[[edge_functions]]
+  path = "/*"
+  function = "auth-gate"

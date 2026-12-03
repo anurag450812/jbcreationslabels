@@ -5,13 +5,14 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "npm run test:stock-match && npm run test:sku-drive && npm run test:stock-refill",
+    "test": "npm run test:stock-match && npm run test:sku-drive && npm run test:stock-refill && npm run test:auth-gate",
     "test:stock-match": "node test/stock-sku-match.test.js",
     "test:sku-drive": "node test/sku-drive-parser.test.js",
     "test:stock-refill": "node test/stock-refill.test.js",
     "desktop": "electron .",
     "build:win": "electron-builder --win portable",
-    "build:installer": "electron-builder --win nsis"
+    "build:installer": "electron-builder --win nsis",
+    "test:auth-gate": "node --test test/auth-gate.test.js"
   },
   "build": {
     "appId": "com.jbcreations.labels",
@@ -38,6 +39,7 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@netlify/blobs": "^10.7.13",
     "electron": "^36.0.0",
     "electron-builder": "^25.1.8"
   }

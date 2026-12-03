@@ -4316,3 +4316,6 @@ body.sku-drive-resizing .sku-drive-drop-resize::after {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
+
+/* Server-side device manager link (Netlify Edge gate) */
+.tab-btn.devices-link { margin-left: auto; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
