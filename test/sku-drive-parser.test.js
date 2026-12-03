@@ -430,4 +430,49 @@ test('skuDriveComputePasteCopies handles individual cards and multiple SKUs', ()
     assert.deepStrictEqual(pasted.filter(copy => copy.sku === 'JB-BD96').map(copy => copy.copyIndex), [2, 3, 4]);
 });
 
+const skuDriveUndoHelpers = loadSkuDriveNamedFunctions([
+    'skuDriveCloneWorkspaceState',
+    'skuDrivePushUndoSnapshot',
+    'skuDriveFormatPrefetchStatus'
+]);
+
+test('skuDriveCloneWorkspaceState deep-copies copies, dropped keys and batches', () => {
+    const state = {
+        expandedPdfs: [{ key: 'k1', sku: 'JB-HR40', copyIndex: 1 }],
+        movedCopyKeys: new Set(['k1']),
+        moveBatches: [{ keys: ['k1'], labels: ['hr40'] }],
+        copyCounter: 4
+    };
+    const snapshot = skuDriveUndoHelpers.skuDriveCloneWorkspaceState(state);
+
+    state.expandedPdfs[0].copyIndex = 9;
+    state.expandedPdfs.push({ key: 'k2' });
+    state.movedCopyKeys.add('k2');
+    state.moveBatches[0].keys.push('k2');
+    state.copyCounter = 10;
+
+    assert.strictEqual(snapshot.expandedPdfs.length, 1);
+    assert.strictEqual(snapshot.expandedPdfs[0].copyIndex, 1);
+    assert.deepStrictEqual(snapshot.movedCopyKeys, ['k1']);
+    assert.deepStrictEqual(snapshot.moveBatches[0].keys, ['k1']);
+    assert.strictEqual(snapshot.copyCounter, 4);
+});
+
+test('skuDrivePushUndoSnapshot keeps only the most recent steps', () => {
+    let stack = [];
+    for (let i = 1; i <= 35; i++) {
+        stack = skuDriveUndoHelpers.skuDrivePushUndoSnapshot(stack, { step: i }, 30);
+    }
+
+    assert.strictEqual(stack.length, 30);
+    assert.strictEqual(stack[0].step, 6);
+    assert.strictEqual(stack[29].step, 35);
+});
+
+test('skuDriveFormatPrefetchStatus shows cached progress then Ready', () => {
+    assert.strictEqual(skuDriveUndoHelpers.skuDriveFormatPrefetchStatus(0, 0), '');
+    assert.strictEqual(skuDriveUndoHelpers.skuDriveFormatPrefetchStatus(14, 38), 'Cached 14/38');
+    assert.strictEqual(skuDriveUndoHelpers.skuDriveFormatPrefetchStatus(38, 38), 'Ready');
+});
+
 console.log(`\n${passed} tests passed\n`);

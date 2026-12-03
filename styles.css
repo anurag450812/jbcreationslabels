@@ -3820,3 +3820,333 @@ body.sku-drive-resizing .sku-drive-drop-resize::after {
         min-height: 0;
     }
 }
+
+
+/* ============================================
+   SKU DRIVE: thin toolbar, preview, polish (v8)
+   ============================================ */
+.sku-drive-upload-box {
+    min-height: 64px;
+    padding: 12px 16px;
+    border: 1.5px dashed #cbd5e1;
+    border-radius: 8px;
+    background: #ffffff;
+    transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sku-drive-upload-box:hover,
+.sku-drive-upload-box.is-dragging {
+    border-color: var(--primary-color);
+    background: #f5f7ff;
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
+}
+
+.sku-drive-upload-box.is-dragging {
+    border-style: solid;
+}
+
+.sku-drive-upload-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    border-radius: 8px;
+    background: #eef2ff;
+    font-size: 1.2rem;
+}
+
+.sku-drive-upload-copy strong {
+    color: #1f2937;
+    font-size: 0.92rem;
+    font-weight: 600;
+}
+
+.sku-drive-run-row {
+    gap: 8px;
+}
+
+.sku-drive-results {
+    gap: 8px;
+}
+
+.sku-drive-topbar {
+    padding: 4px 8px;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    backdrop-filter: none;
+}
+
+.sku-drive-topbar-main {
+    flex-wrap: nowrap;
+    gap: 8px;
+    min-height: 32px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+}
+
+.sku-drive-topbar-controls,
+.sku-drive-topbar-edit,
+.sku-drive-topbar-actions,
+.sku-drive-meta,
+.sku-drive-zoom-control,
+.sku-drive-slider-control {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 4px;
+}
+
+.sku-drive-topbar-controls {
+    gap: 10px;
+}
+
+.sku-drive-topbar-edit {
+    padding-left: 8px;
+    border-left: 1px solid #e5e7eb;
+}
+
+.sku-drive-topbar-actions {
+    gap: 6px;
+    margin-left: auto;
+}
+
+.sku-drive-control-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+}
+
+.sku-drive-zoom-button {
+    min-width: 24px;
+    min-height: 24px;
+    height: 24px;
+    padding: 0 6px;
+    border: 1px solid #e5e7eb;
+    border-radius: 4px;
+    background: #f9fafb;
+    font-size: 0.85rem;
+    line-height: 1;
+}
+
+.sku-drive-zoom-button:hover:not(:disabled) {
+    transform: none;
+    border-color: var(--sku-accent);
+    background: #fff7ed;
+}
+
+.sku-drive-zoom-value {
+    min-width: 42px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    line-height: 1.4;
+}
+
+.sku-drive-slider-control {
+    min-height: 0;
+    padding: 0;
+}
+
+.sku-drive-size-slider {
+    width: 90px;
+}
+
+.sku-drive-meta {
+    margin-top: 0;
+}
+
+.sku-drive-meta-pill {
+    max-width: 160px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    line-height: 1.5;
+}
+
+.sku-drive-topbar .sku-drive-btn {
+    flex: 0 0 auto;
+    min-height: 26px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 4px;
+    font-size: 0.78rem;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.sku-drive-btn-danger:not(:disabled) {
+    color: #b91c1c;
+}
+
+.sku-drive-btn-danger:hover:not(:disabled) {
+    border-color: #fca5a5;
+    background: #fef2f2;
+}
+
+.sku-drive-action-status {
+    flex: 0 1 auto;
+    max-width: 240px;
+    overflow: hidden;
+    font-size: 0.75rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sku-drive-cache-badge {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border: 1px solid #fde68a;
+    border-radius: 999px;
+    background: #fffbeb;
+    color: #92400e;
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.sku-drive-cache-badge.is-ready {
+    border-color: #bbf7d0;
+    background: #f0fdf4;
+    color: #166534;
+}
+
+.sku-drive-workspace-columns {
+    gap: 10px;
+    height: clamp(520px, calc(100vh - 220px), 1200px);
+}
+
+.sku-drive-pane {
+    padding: 10px;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    backdrop-filter: none;
+}
+
+.sku-drive-move-pane {
+    padding: 0;
+}
+
+.sku-drive-dropped-view {
+    position: relative;
+    user-select: none;
+}
+
+.sku-drive-dropped-selection-box {
+    position: fixed;
+    z-index: 30010;
+    border-radius: 2px;
+}
+
+.sku-drive-dropped-item {
+    cursor: default;
+}
+
+/* Full screen: thumbnails take nearly the whole screen */
+.sku-drive-results:fullscreen,
+.sku-drive-results:-webkit-full-screen,
+.sku-drive-results.is-fallback-fullscreen {
+    gap: 4px;
+    padding: 4px;
+}
+
+.sku-drive-results:fullscreen .sku-drive-workspace-columns,
+.sku-drive-results:-webkit-full-screen .sku-drive-workspace-columns,
+.sku-drive-results.is-fallback-fullscreen .sku-drive-workspace-columns {
+    gap: 6px;
+}
+
+.sku-drive-results:fullscreen .sku-drive-pane,
+.sku-drive-results:-webkit-full-screen .sku-drive-pane,
+.sku-drive-results.is-fallback-fullscreen .sku-drive-pane {
+    padding: 6px;
+}
+
+.sku-drive-results:fullscreen .sku-drive-move-pane,
+.sku-drive-results:-webkit-full-screen .sku-drive-move-pane,
+.sku-drive-results.is-fallback-fullscreen .sku-drive-move-pane {
+    padding: 0;
+}
+
+/* Instant preview modal (lives inside the workspace so Full Screen stays on) */
+.sku-drive-preview-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 30020;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2vh 2vw;
+    background: rgba(15, 23, 42, 0.55);
+}
+
+.sku-drive-preview-dialog {
+    display: flex;
+    flex-direction: column;
+    width: min(1100px, 96vw);
+    height: 94vh;
+    overflow: hidden;
+    border-radius: 8px;
+    background: #ffffff;
+    box-shadow: 0 20px 50px rgba(15, 23, 42, 0.35);
+}
+
+.sku-drive-preview-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.sku-drive-preview-header .sku-drive-btn {
+    min-height: 28px;
+    padding: 0 12px;
+    border-radius: 4px;
+    font-size: 0.8rem;
+    text-decoration: none;
+}
+
+.sku-drive-preview-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: #111827;
+    font-size: 0.92rem;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sku-drive-preview-frame {
+    flex: 1 1 auto;
+    width: 100%;
+    border: 0;
+    background: #f3f4f6;
+}
+
+@media (max-width: 900px) {
+    .sku-drive-topbar-main {
+        flex-direction: row;
+        align-items: center;
+    }
+
+    .sku-drive-topbar-actions {
+        margin-left: auto;
+    }
+
+    .sku-drive-slider-control,
+    .sku-drive-size-slider {
+        width: auto;
+    }
+}

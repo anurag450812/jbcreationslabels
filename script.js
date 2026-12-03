@@ -9962,7 +9962,9 @@ const SKU_DRIVE_UNCLASSIFIED_PREFIX = '__unclassified__';
 const SKU_DRIVE_MOVE_MIME_TYPE = 'application/x-sku-drive-copies';
 const SKU_DRIVE_MIN_SCALE = 0.4;
 const SKU_DRIVE_MAX_GRID_SCALE = 1.6;
-const SKU_DRIVE_MAX_NAME_SCALE = 2;
+const SKU_DRIVE_MAX_NAME_SCALE = 3;
+const SKU_DRIVE_UNDO_LIMIT = 30;
+const SKU_DRIVE_FETCH_CONCURRENCY = 8;
 const SKU_DRIVE_MIN_OVERLAY_SCALE = 1;
 const SKU_DRIVE_MAX_OVERLAY_SCALE = 4;
 const SKU_DRIVE_SCALE_STEP = 0.1;
@@ -10109,6 +10111,12 @@ const skuDriveState = {
     thumbUrlCache: new Map(),
     thumbRequests: new Map(),
     pdfBytesCache: new Map(),
+    pdfBytesInflight: new Map(),
+    prefetchGeneration: 0,
+    undoStack: [],
+    lastDroppedKey: null,
+    suppressDroppedClick: false,
+    previewElement: null,
     parsedNameCache: new Map(),
     running: false,
     actionsBusy: false,
@@ -10170,6 +10178,8 @@ const skuDriveDroppedTitle = document.getElementById('skuDriveDroppedTitle');
 const skuDriveDroppedOpenBtn = document.getElementById('skuDriveDroppedOpenBtn');
 const skuDriveDroppedView = document.getElementById('skuDriveDroppedView');
 const skuDriveUndoBtn = document.getElementById('skuDriveUndoBtn');
+const skuDriveDeleteBtn = document.getElementById('skuDriveDeleteBtn');
+const skuDriveCacheBadge = document.getElementById('skuDriveCacheBadge');
 const skuDriveDropResize = document.getElementById('skuDriveDropResize');
 const skuDriveCopyBtn = document.getElementById('skuDriveCopyBtn');
 const skuDrivePasteBtn = document.getElementById('skuDrivePasteBtn');
@@ -10576,6 +10586,12 @@ function updateSkuDriveTopbar() {
     if (skuDriveCopyBtn) skuDriveCopyBtn.disabled = skuDriveState.selectedCardIds.size === 0;
     if (skuDrivePasteBtn) skuDrivePasteBtn.disabled = skuDriveState.clipboard.length === 0;
     if (skuDriveFullscreenBtn) skuDriveFullscreenBtn.hidden = !(skuDriveResults && !skuDriveResults.hidden);
+    if (skuDriveUndoBtn) skuDriveUndoBtn.disabled = skuDriveState.undoStack.length === 0;
+    if (skuDriveDeleteBtn) {
+        skuDriveDeleteBtn.disabled = skuDriveState.selectedCardIds.size === 0
+            && skuDriveState.selectedDroppedKeys.size === 0;
+    }
+    skuDriveUpdateCacheBadge();
 
     if (!skuDriveMeta) return;
 
@@ -10922,7 +10938,7 @@ function skuDriveCreateFileCard(card) {
     });
 
     cardElement.addEventListener('dblclick', () => {
-        void openSkuDriveFullPreview(primaryCopy.fileId);
+        openSkuDriveFullPreview(primaryCopy.fileId, skuDriveFormatDisplayFileName(primaryCopy.fileName));
     });
 
     cardElement.addEventListener('dragstart', event => {
@@ -11039,6 +11055,11 @@ function skuDriveUpdateSelectionUi() {
 
     if (skuDriveCopyBtn) {
         skuDriveCopyBtn.disabled = skuDriveState.selectedCardIds.size === 0;
+    }
+
+    if (skuDriveDeleteBtn) {
+        skuDriveDeleteBtn.disabled = skuDriveState.selectedCardIds.size === 0
+            && skuDriveState.selectedDroppedKeys.size === 0;
     }
 
     skuDriveState.cardElements.forEach((element, cardId) => {
@@ -11223,6 +11244,99 @@ function skuDriveHandleGridMouseDown(event) {
     event.preventDefault();
 }
 
+function skuDriveCloneWorkspaceState(state) {
+    return {
+        expandedPdfs: (state.expandedPdfs || []).map(copy => ({ ...copy })),
+        movedCopyKeys: [...(state.movedCopyKeys || [])],
+        moveBatches: (state.moveBatches || []).map(batch => ({
+            keys: [...(batch.keys || [])],
+            labels: [...(batch.labels || [])]
+        })),
+        copyCounter: Number(state.copyCounter) || 0
+    };
+}
+
+function skuDrivePushUndoSnapshot(stack, snapshot, max) {
+    const limit = Math.max(1, Number(max) || 30);
+    const nextStack = Array.isArray(stack) ? stack.slice() : [];
+    nextStack.push(snapshot);
+    while (nextStack.length > limit) nextStack.shift();
+    return nextStack;
+}
+
+function skuDriveFormatPrefetchStatus(done, total) {
+    if (!total) return '';
+    return done >= total ? 'Ready' : `Cached ${done}/${total}`;
+}
+
+function skuDriveRecordUndo() {
+    skuDriveState.undoStack = skuDrivePushUndoSnapshot(
+        skuDriveState.undoStack,
+        skuDriveCloneWorkspaceState(skuDriveState),
+        SKU_DRIVE_UNDO_LIMIT
+    );
+}
+
+function skuDriveUndo() {
+    const snapshot = skuDriveState.undoStack.pop();
+
+    if (!snapshot) {
+        skuDriveSetActionStatus('Nothing to undo.');
+        updateSkuDriveTopbar();
+        return;
+    }
+
+    skuDriveState.expandedPdfs = snapshot.expandedPdfs.map(copy => ({ ...copy }));
+    skuDriveState.movedCopyKeys = new Set(snapshot.movedCopyKeys);
+    skuDriveState.moveBatches = snapshot.moveBatches;
+    skuDriveState.copyCounter = snapshot.copyCounter;
+    skuDriveState.selectedCardIds.clear();
+    skuDriveState.selectedDroppedKeys.clear();
+    skuDriveState.lastSelectedCardId = null;
+    skuDriveState.lastDroppedKey = null;
+    skuDriveEnsureSelectionValid();
+    renderSkuDriveWorkspace();
+    skuDriveSaveWorkspace();
+    skuDriveSetActionStatus('Undone.');
+}
+
+function skuDriveDeleteSelectedCards() {
+    const selectedCards = skuDriveGetSelectedCards();
+
+    if (selectedCards.length === 0) {
+        skuDriveSetActionStatus('Select cards to delete.', true);
+        return;
+    }
+
+    const deleteKeys = new Set();
+    selectedCards.forEach(card => (card.copies || []).forEach(copy => deleteKeys.add(copy.key)));
+    if (deleteKeys.size === 0) return;
+
+    skuDriveRecordUndo();
+    skuDriveState.expandedPdfs = skuDriveState.expandedPdfs.filter(copy => !deleteKeys.has(copy.key));
+    deleteKeys.forEach(key => skuDriveState.movedCopyKeys.delete(key));
+    skuDriveState.moveBatches = skuDriveState.moveBatches
+        .map(batch => ({ ...batch, keys: batch.keys.filter(key => !deleteKeys.has(key)) }))
+        .filter(batch => batch.keys.length > 0);
+    skuDriveState.selectedCardIds.clear();
+    skuDriveState.lastSelectedCardId = null;
+    skuDriveEnsureSelectionValid();
+    renderSkuDriveWorkspace();
+    skuDriveSaveWorkspace();
+    skuDriveSetActionStatus(`Deleted ${deleteKeys.size} file${deleteKeys.size === 1 ? '' : 's'} (Ctrl+Z to undo)`);
+}
+
+function skuDriveDeleteSelection() {
+    if (skuDriveState.selectedCardIds.size > 0) {
+        skuDriveDeleteSelectedCards();
+        return;
+    }
+
+    if (skuDriveState.selectedDroppedKeys.size > 0) {
+        skuDriveDeleteDroppedKeys([...skuDriveState.selectedDroppedKeys]);
+    }
+}
+
 function skuDriveGetDroppedCopies() {
     return skuDriveState.expandedPdfs.filter(copy => skuDriveState.movedCopyKeys.has(copy.key));
 }
@@ -11240,6 +11354,8 @@ function skuDriveMoveCopiesByKeys(copyKeys) {
     const uniqueKeys = [...new Set((copyKeys || []).filter(key => queueKeys.has(key)))];
 
     if (uniqueKeys.length === 0) return;
+
+    skuDriveRecordUndo();
 
     const labels = [];
     const movedKeys = [];
@@ -11280,6 +11396,8 @@ function skuDriveRestoreDroppedKeys(keys) {
     const restoreKeys = new Set(keys || []);
     if (restoreKeys.size === 0) return;
 
+    skuDriveRecordUndo();
+
     restoreKeys.forEach(key => {
         skuDriveState.movedCopyKeys.delete(key);
         skuDriveState.selectedDroppedKeys.delete(key);
@@ -11293,9 +11411,7 @@ function skuDriveDeleteDroppedKeys(keys) {
     const deleteKeys = new Set(keys || []);
     if (deleteKeys.size === 0) return;
 
-    if (!window.confirm(`Delete ${deleteKeys.size} dropped file${deleteKeys.size === 1 ? '' : 's'} from the workspace?`)) {
-        return;
-    }
+    skuDriveRecordUndo();
 
     skuDriveState.expandedPdfs = skuDriveState.expandedPdfs.filter(copy => !deleteKeys.has(copy.key));
     deleteKeys.forEach(key => {
@@ -11308,6 +11424,115 @@ function skuDriveDeleteDroppedKeys(keys) {
     skuDriveEnsureSelectionValid();
     renderSkuDriveWorkspace();
     skuDriveSaveWorkspace();
+    skuDriveSetActionStatus(`Deleted ${deleteKeys.size} dropped file${deleteKeys.size === 1 ? '' : 's'} (Ctrl+Z to undo)`);
+    if (skuDriveDroppedView && !skuDriveDroppedView.hidden) skuDriveDroppedView.focus();
+}
+
+function skuDriveHandleDroppedRowClick(event, key, droppedCopies) {
+    if (skuDriveState.suppressDroppedClick) return;
+
+    const keys = droppedCopies.map(copy => copy.key);
+    const anchorKey = skuDriveState.lastDroppedKey;
+
+    if (event.shiftKey && anchorKey && keys.includes(anchorKey)) {
+        const startIndex = keys.indexOf(anchorKey);
+        const endIndex = keys.indexOf(key);
+        const from = Math.min(startIndex, endIndex);
+        const to = Math.max(startIndex, endIndex);
+
+        if (!(event.ctrlKey || event.metaKey)) skuDriveState.selectedDroppedKeys.clear();
+        keys.slice(from, to + 1).forEach(rangeKey => skuDriveState.selectedDroppedKeys.add(rangeKey));
+    } else {
+        if (skuDriveState.selectedDroppedKeys.has(key)) {
+            skuDriveState.selectedDroppedKeys.delete(key);
+        } else {
+            skuDriveState.selectedDroppedKeys.add(key);
+        }
+        skuDriveState.lastDroppedKey = key;
+    }
+
+    renderSkuDriveMoveZone();
+    if (skuDriveDroppedView) skuDriveDroppedView.focus();
+}
+
+function skuDriveHandleDroppedMouseDown(event) {
+    if (!skuDriveDroppedView || event.button !== 0) return;
+
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || target.closest('input, button, a')) return;
+
+    const list = skuDriveDroppedView.querySelector('.sku-drive-dropped-list');
+    if (!list || !list.contains(target)) return;
+
+    const additive = event.ctrlKey || event.metaKey || event.shiftKey;
+    const baseSelection = new Set(additive ? skuDriveState.selectedDroppedKeys : []);
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let dragging = false;
+    let boxElement = null;
+
+    function handleMouseMove(moveEvent) {
+        const deltaX = moveEvent.clientX - startX;
+        const deltaY = moveEvent.clientY - startY;
+
+        if (!dragging && Math.abs(deltaX) < 4 && Math.abs(deltaY) < 4) return;
+
+        if (!dragging) {
+            dragging = true;
+            boxElement = document.createElement('div');
+            boxElement.className = 'sku-drive-selection-box sku-drive-dropped-selection-box';
+            skuDriveDroppedView.appendChild(boxElement);
+        }
+
+        moveEvent.preventDefault();
+
+        const left = Math.min(startX, moveEvent.clientX);
+        const top = Math.min(startY, moveEvent.clientY);
+        const right = Math.max(startX, moveEvent.clientX);
+        const bottom = Math.max(startY, moveEvent.clientY);
+
+        boxElement.style.left = `${left}px`;
+        boxElement.style.top = `${top}px`;
+        boxElement.style.width = `${right - left}px`;
+        boxElement.style.height = `${bottom - top}px`;
+
+        const nextSelection = new Set(baseSelection);
+
+        list.querySelectorAll('.sku-drive-dropped-item').forEach(row => {
+            const rect = row.getBoundingClientRect();
+            const hit = !(right < rect.left || left > rect.right || bottom < rect.top || top > rect.bottom);
+            const rowKey = row.dataset.key;
+
+            if (hit && rowKey) nextSelection.add(rowKey);
+
+            const isSelected = !!rowKey && nextSelection.has(rowKey);
+            row.classList.toggle('is-selected', isSelected);
+            const checkbox = row.querySelector('input[type="checkbox"]');
+            if (checkbox) checkbox.checked = isSelected;
+        });
+
+        skuDriveState.selectedDroppedKeys = nextSelection;
+    }
+
+    function handleMouseUp() {
+        window.removeEventListener('mousemove', handleMouseMove);
+        window.removeEventListener('mouseup', handleMouseUp);
+        if (boxElement) boxElement.remove();
+
+        if (dragging) {
+            skuDriveState.suppressDroppedClick = true;
+            setTimeout(() => {
+                skuDriveState.suppressDroppedClick = false;
+            }, 0);
+            renderSkuDriveMoveZone();
+            skuDriveDroppedView.focus();
+        }
+    }
+
+    event.preventDefault();
+    skuDriveDroppedView.focus();
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
 }
 
 function skuDriveCreateDroppedThumbnail(copy) {
@@ -11391,6 +11616,7 @@ function renderSkuDriveDroppedView(droppedCopies) {
         const row = document.createElement('div');
         row.className = isSelected ? 'sku-drive-dropped-item is-selected' : 'sku-drive-dropped-item';
         row.tabIndex = 0;
+        row.dataset.key = copy.key;
 
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
@@ -11403,6 +11629,7 @@ function renderSkuDriveDroppedView(droppedCopies) {
             } else {
                 skuDriveState.selectedDroppedKeys.delete(copy.key);
             }
+            skuDriveState.lastDroppedKey = copy.key;
             renderSkuDriveMoveZone();
             if (skuDriveDroppedView) skuDriveDroppedView.focus();
         });
@@ -11417,15 +11644,7 @@ function renderSkuDriveDroppedView(droppedCopies) {
         label.title = skuDriveFormatDisplayFileName(copy.fileName);
 
         row.append(checkbox, thumbWrap, label);
-        row.addEventListener('click', () => {
-            if (skuDriveState.selectedDroppedKeys.has(copy.key)) {
-                skuDriveState.selectedDroppedKeys.delete(copy.key);
-            } else {
-                skuDriveState.selectedDroppedKeys.add(copy.key);
-            }
-            renderSkuDriveMoveZone();
-            if (skuDriveDroppedView) skuDriveDroppedView.focus();
-        });
+        row.addEventListener('click', event => skuDriveHandleDroppedRowClick(event, copy.key, droppedCopies));
         row.addEventListener('keydown', event => {
             if (event.key !== 'Enter' && event.key !== ' ') return;
             event.preventDefault();
@@ -11447,7 +11666,10 @@ function renderSkuDriveMoveZone() {
     skuDriveDroppedTitle.textContent = `Dropped folder (${droppedCount})`;
     skuDrivePruneDroppedSelection();
 
-    if (skuDriveUndoBtn) skuDriveUndoBtn.hidden = skuDriveState.moveBatches.length === 0;
+    if (skuDriveDeleteBtn) {
+        skuDriveDeleteBtn.disabled = skuDriveState.selectedCardIds.size === 0
+            && skuDriveState.selectedDroppedKeys.size === 0;
+    }
 
     if (skuDriveDroppedOpenBtn) {
         skuDriveDroppedOpenBtn.textContent = skuDriveState.droppedViewOpen ? 'Close' : 'Open';
@@ -11518,6 +11740,9 @@ function skuDrivePasteClipboard() {
 
     const nextIndexBySku = skuDriveGetNextCopyIndexBySku(skuDriveState.expandedPdfs);
     const pastedCopies = skuDriveComputePasteCopies(entries, nextIndexBySku);
+    if (pastedCopies.length === 0) return;
+
+    skuDriveRecordUndo();
 
     pastedCopies.forEach(copy => {
         skuDriveState.copyCounter += 1;
@@ -11554,6 +11779,13 @@ function skuDriveIsEditableTarget(target) {
 function skuDriveHandleKeydown(event) {
     if (!skuDriveIsTabActive()) return;
 
+    if (event.key === 'Escape' && skuDriveState.previewElement) {
+        event.preventDefault();
+        event.stopPropagation();
+        skuDriveClosePreview();
+        return;
+    }
+
     if (event.key === 'Escape' && skuDriveIsFallbackFullscreen()) {
         event.preventDefault();
         skuDriveExitFullscreen();
@@ -11579,10 +11811,31 @@ function skuDriveHandleKeydown(event) {
         return;
     }
 
+    if (hasModifier && key === 'z' && !event.shiftKey) {
+        if (!skuDriveResults || skuDriveResults.hidden) return;
+        event.preventDefault();
+        skuDriveUndo();
+        return;
+    }
+
     if (!hasModifier && (event.key === 'Delete' || event.key === 'Backspace')) {
         const isInDroppedView = skuDriveDroppedView && skuDriveDroppedView.contains(document.activeElement);
 
         if (isInDroppedView && skuDriveState.selectedDroppedKeys.size > 0) {
+            event.preventDefault();
+            skuDriveDeleteDroppedKeys([...skuDriveState.selectedDroppedKeys]);
+            return;
+        }
+
+        if (event.key !== 'Delete') return;
+
+        if (skuDriveState.selectedCardIds.size > 0) {
+            event.preventDefault();
+            skuDriveDeleteSelectedCards();
+            return;
+        }
+
+        if (skuDriveState.selectedDroppedKeys.size > 0) {
             event.preventDefault();
             skuDriveDeleteDroppedKeys([...skuDriveState.selectedDroppedKeys]);
         }
@@ -11947,8 +12200,10 @@ function skuDriveRestoreWorkspace() {
         renderSkuDriveCounts();
         renderSkuDriveMissingSkus();
         if (skuDriveResults) skuDriveResults.hidden = false;
+        skuDriveState.undoStack = [];
         renderSkuDriveWorkspace();
         skuDriveSetStatus(`Restored from ${new Date(Number(data.timestamp) || Date.now()).toLocaleString()}`);
+        skuDriveStartPrefetch();
     } catch (error) {
         console.warn('Could not restore SKU Drive workspace:', error);
     }
@@ -12068,7 +12323,9 @@ if (skuDriveCopyBtn) skuDriveCopyBtn.addEventListener('click', skuDriveCopySelec
 if (skuDrivePasteBtn) skuDrivePasteBtn.addEventListener('click', skuDrivePasteClipboard);
 if (skuDriveFullscreenBtn) skuDriveFullscreenBtn.addEventListener('click', skuDriveToggleFullscreen);
 if (skuDriveDroppedOpenBtn) skuDriveDroppedOpenBtn.addEventListener('click', skuDriveToggleDroppedView);
-if (skuDriveUndoBtn) skuDriveUndoBtn.addEventListener('click', skuDriveUndoLastMove);
+if (skuDriveUndoBtn) skuDriveUndoBtn.addEventListener('click', skuDriveUndo);
+if (skuDriveDeleteBtn) skuDriveDeleteBtn.addEventListener('click', skuDriveDeleteSelection);
+if (skuDriveDroppedView) skuDriveDroppedView.addEventListener('mousedown', skuDriveHandleDroppedMouseDown);
 if (skuDriveCollapseGroupingBtn) {
     skuDriveCollapseGroupingBtn.addEventListener('click', () => skuDriveSetGroupingCollapsed(true));
 }
@@ -12308,11 +12565,14 @@ async function runSkuDriveProcess(fromSheet) {
         return;
     }
     if (!fromSheet && skuDriveState.uploadedFiles.length === 0) {
-        skuDriveSetStatus('Choose order files first, or use Load from Sheet.', true);
+        skuDriveSetStatus('Choose order files first.', true);
         return;
     }
 
     skuDriveSetRunning(true);
+    skuDriveState.prefetchGeneration += 1;
+    skuDriveState.undoStack = [];
+    skuDriveClosePreview();
     skuDriveState.platformCounts = null;
     skuDriveState.clipboard = [];
     skuDriveState.droppedViewOpen = false;
@@ -12371,6 +12631,7 @@ async function runSkuDriveProcess(fromSheet) {
         if (skuDriveResults) skuDriveResults.hidden = false;
         renderSkuDriveWorkspace();
         skuDriveSaveWorkspace();
+        skuDriveStartPrefetch();
     } catch (error) {
         console.error('SKU Drive processing failed:', error);
         skuDriveSetStatus(error.message || 'Processing failed.', true);
@@ -12465,33 +12726,58 @@ function renderSkuDriveMissingSkus() {
     skuDriveMissingSkus.hidden = false;
 }
 
-async function ensureSkuDrivePdfBytes(fileIds, onProgress) {
+function skuDriveFetchPdfBytes(fileId) {
+    if (skuDriveState.pdfBytesCache.has(fileId)) {
+        return Promise.resolve(skuDriveState.pdfBytesCache.get(fileId));
+    }
+
+    if (skuDriveState.pdfBytesInflight.has(fileId)) {
+        return skuDriveState.pdfBytesInflight.get(fileId);
+    }
+
+    const request = (async () => {
+        const result = await postToSheets({ action: 'getDrivePdfBase64', fileId });
+        if (!result || result.success === false) {
+            throw new Error((result && result.message) || 'PDF fetch failed');
+        }
+        if (!result.base64) throw new Error('No PDF data returned');
+
+        const binary = atob(result.base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        skuDriveState.pdfBytesCache.set(fileId, bytes);
+        return bytes;
+    })();
+
+    const tracked = request.finally(() => {
+        skuDriveState.pdfBytesInflight.delete(fileId);
+    });
+    skuDriveState.pdfBytesInflight.set(fileId, tracked);
+    return tracked;
+}
+
+async function ensureSkuDrivePdfBytes(fileIds, onProgress, options = {}) {
     const uniqueIds = [...new Set((fileIds || []).filter(Boolean))];
     const missingIds = uniqueIds.filter(fileId => !skuDriveState.pdfBytesCache.has(fileId));
     const total = missingIds.length;
+    const silent = !!options.silent;
+    const generation = options.generation;
+    const isStale = () => generation !== undefined && generation !== skuDriveState.prefetchGeneration;
     let completed = 0;
     if (onProgress) onProgress(completed, total);
     if (total === 0) return;
 
     let cursor = 0;
     const failures = [];
-    const workers = Array.from({ length: Math.min(5, total) }, async () => {
+    const workers = Array.from({ length: Math.min(SKU_DRIVE_FETCH_CONCURRENCY, total) }, async () => {
         while (cursor < total) {
+            if (isStale()) return;
             const fileId = missingIds[cursor++];
             try {
-                const result = await postToSheets({ action: 'getDrivePdfBase64', fileId });
-                if (!result || result.success === false) {
-                    throw new Error((result && result.message) || 'PDF fetch failed');
-                }
-                if (!result.base64) throw new Error('No PDF data returned');
-
-                const binary = atob(result.base64);
-                const bytes = new Uint8Array(binary.length);
-                for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-                skuDriveState.pdfBytesCache.set(fileId, bytes);
+                await skuDriveFetchPdfBytes(fileId);
             } catch (error) {
                 failures.push(`${fileId}: ${error.message || error}`);
-                console.error('Error fetching Drive PDF:', fileId, error);
+                if (!silent) console.error('Error fetching Drive PDF:', fileId, error);
             }
             completed += 1;
             if (onProgress) onProgress(completed, total);
@@ -12499,9 +12785,39 @@ async function ensureSkuDrivePdfBytes(fileIds, onProgress) {
     });
 
     await Promise.all(workers);
-    if (failures.length > 0) {
+    if (failures.length > 0 && !silent) {
         throw new Error(`Could not fetch ${failures.length} PDF(s). ${failures[0]}`);
     }
+}
+
+function skuDriveUpdateCacheBadge() {
+    if (!skuDriveCacheBadge) return;
+
+    const fileIds = [...new Set(skuDriveState.expandedPdfs.map(copy => copy.fileId).filter(Boolean))];
+    const total = fileIds.length;
+    const done = fileIds.filter(fileId => skuDriveState.pdfBytesCache.has(fileId)).length;
+    const text = skuDriveFormatPrefetchStatus(done, total);
+
+    skuDriveCacheBadge.textContent = text;
+    skuDriveCacheBadge.hidden = !text;
+    skuDriveCacheBadge.classList.toggle('is-ready', total > 0 && done >= total);
+}
+
+function skuDriveStartPrefetch() {
+    skuDriveState.prefetchGeneration += 1;
+    const generation = skuDriveState.prefetchGeneration;
+    const fileIds = [...new Set(skuDriveState.expandedPdfs.map(copy => copy.fileId).filter(Boolean))];
+
+    skuDriveUpdateCacheBadge();
+    if (fileIds.length === 0) return;
+
+    const refreshBadge = () => {
+        if (generation === skuDriveState.prefetchGeneration) skuDriveUpdateCacheBadge();
+    };
+
+    ensureSkuDrivePdfBytes(fileIds, refreshBadge, { silent: true, generation })
+        .catch(() => {})
+        .finally(refreshBadge);
 }
 
 function skuDriveGetMergedOrderCopies() {
@@ -12528,10 +12844,15 @@ async function buildSkuDriveMergedPdf(onProgress) {
     await ensureSkuDrivePdfBytes(copies.map(pdf => pdf.fileId), onProgress);
 
     const mergedPdf = await PDFLib.PDFDocument.create();
+    const loadedSources = new Map();
     for (const copy of copies) {
         const bytes = skuDriveState.pdfBytesCache.get(copy.fileId);
         if (!bytes) continue;
-        const sourcePdf = await PDFLib.PDFDocument.load(bytes.slice());
+        let sourcePdf = loadedSources.get(copy.fileId);
+        if (!sourcePdf) {
+            sourcePdf = await PDFLib.PDFDocument.load(bytes.slice());
+            loadedSources.set(copy.fileId, sourcePdf);
+        }
         const pages = await mergedPdf.copyPages(sourcePdf, sourcePdf.getPageIndices());
         pages.forEach(page => mergedPdf.addPage(page));
     }
@@ -12551,6 +12872,7 @@ async function downloadSkuDriveMergedPdf() {
         });
         skuDriveDownloadBlob(new Blob([bytes], { type: 'application/pdf' }), `SKU_PDFs_${skuDriveDateStamp()}.pdf`);
         skuDriveSetActionStatus('Merged PDF downloaded.');
+        skuDriveUpdateCacheBadge();
     } catch (error) {
         console.error('Error merging SKU PDFs:', error);
         skuDriveSetActionStatus(error.message || 'Could not merge PDFs.', true);
@@ -12559,29 +12881,80 @@ async function downloadSkuDriveMergedPdf() {
     }
 }
 
-async function openSkuDriveFullPreview(fileId) {
+function skuDriveClosePreview() {
+    const overlay = skuDriveState.previewElement;
+    if (!overlay) return;
+
+    skuDriveState.previewElement = null;
+    overlay.remove();
+
+    try {
+        if (navigator.keyboard && typeof navigator.keyboard.unlock === 'function') navigator.keyboard.unlock();
+    } catch (error) {
+        // Keyboard Lock is optional.
+    }
+}
+
+function openSkuDriveFullPreview(fileId, title) {
     if (!fileId) return;
 
-    skuDriveSetActionsBusy(true);
-    try {
-        await ensureSkuDrivePdfBytes([fileId], (done, total) => {
-            if (total > 0) skuDriveSetActionStatus(`Fetching PDFs ${done}/${total}...`);
-        });
-        const bytes = skuDriveState.pdfBytesCache.get(fileId);
-        if (!bytes) throw new Error('No PDF data available');
+    skuDriveClosePreview();
 
-        const url = URL.createObjectURL(new Blob([bytes.slice()], { type: 'application/pdf' }));
-        const previewWindow = window.open(url, '_blank');
-        if (!previewWindow) {
-            URL.revokeObjectURL(url);
-            throw new Error('Allow popups to open the full preview.');
+    const host = skuDriveResults || document.body;
+    const encodedId = encodeURIComponent(fileId);
+    const overlay = document.createElement('div');
+    overlay.className = 'sku-drive-preview-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+
+    const dialog = document.createElement('div');
+    dialog.className = 'sku-drive-preview-dialog';
+
+    const header = document.createElement('div');
+    header.className = 'sku-drive-preview-header';
+
+    const heading = document.createElement('h3');
+    heading.className = 'sku-drive-preview-title';
+    heading.textContent = title || 'PDF preview';
+    heading.title = title || '';
+
+    const openLink = document.createElement('a');
+    openLink.className = 'sku-drive-btn sku-drive-btn-quiet';
+    openLink.href = `https://drive.google.com/file/d/${encodedId}/view`;
+    openLink.target = '_blank';
+    openLink.rel = 'noopener';
+    openLink.textContent = 'Open in Drive';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'sku-drive-btn sku-drive-btn-quiet';
+    closeBtn.textContent = 'Close';
+    closeBtn.title = 'Close (Esc)';
+    closeBtn.addEventListener('click', skuDriveClosePreview);
+
+    header.append(heading, openLink, closeBtn);
+
+    const frame = document.createElement('iframe');
+    frame.className = 'sku-drive-preview-frame';
+    frame.src = `https://drive.google.com/file/d/${encodedId}/preview`;
+    frame.allow = 'autoplay';
+    frame.title = title || 'PDF preview';
+
+    dialog.append(header, frame);
+    overlay.appendChild(dialog);
+    overlay.addEventListener('mousedown', event => {
+        if (event.target === overlay) skuDriveClosePreview();
+    });
+
+    host.appendChild(overlay);
+    skuDriveState.previewElement = overlay;
+    closeBtn.focus();
+
+    try {
+        if (skuDriveIsFullscreenActive() && navigator.keyboard && typeof navigator.keyboard.lock === 'function') {
+            navigator.keyboard.lock(['Escape']).catch(() => {});
         }
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-        skuDriveSetActionStatus('Full preview opened.');
     } catch (error) {
-        console.error('Error opening SKU PDF preview:', error);
-        skuDriveSetActionStatus(error.message || 'Could not open preview.', true);
-    } finally {
-        skuDriveSetActionsBusy(false);
+        // Keyboard Lock is optional.
     }
 }

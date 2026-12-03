@@ -716,7 +716,6 @@
                         <span class="sku-drive-upload-icon">📁</span>
                         <div class="sku-drive-upload-copy">
                             <strong>Drop order files here or click to browse</strong>
-                            <span>.xlsx, .xls, .csv, .txt — multiple files supported</span>
                         </div>
                         <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveClearFilesBtn" hidden>Clear</button>
                         <div class="sku-drive-file-names" id="skuDriveFilesList" hidden></div>
@@ -724,7 +723,6 @@
 
                     <div class="sku-drive-run-row">
                         <button type="button" class="sku-drive-btn sku-drive-btn-primary" id="skuDriveProcessBtn" disabled>Process Orders &amp; Load PDFs</button>
-                        <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveLoadFromSheetBtn">Load from Sheet</button>
                     </div>
                     <div class="sku-drive-status" id="skuDriveStatus" role="status" hidden></div>
 
@@ -753,15 +751,20 @@
                                         <span class="sku-drive-zoom-value" id="skuDriveOverlayValue">200%</span>
                                     </label>
                                 </div>
-                                <div class="sku-drive-topbar-actions">
-                                    <span class="sku-drive-action-status" id="skuDriveActionStatus" role="status"></span>
+                                <div class="sku-drive-topbar-edit">
                                     <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveCopyBtn" title="Copy selected cards (Ctrl+C)">Copy</button>
                                     <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDrivePasteBtn" title="Paste copies (Ctrl+V)">Paste</button>
+                                    <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveUndoBtn" title="Undo (Ctrl+Z)" disabled>Undo</button>
+                                    <button type="button" class="sku-drive-btn sku-drive-btn-quiet sku-drive-btn-danger" id="skuDriveDeleteBtn" title="Delete selected (Delete)" disabled>Delete</button>
+                                </div>
+                                <div class="sku-drive-topbar-actions">
+                                    <span class="sku-drive-action-status" id="skuDriveActionStatus" role="status"></span>
+                                    <div class="sku-drive-meta" id="skuDriveMeta"></div>
+                                    <span class="sku-drive-cache-badge" id="skuDriveCacheBadge" title="PDFs preloaded for instant merged download" hidden></span>
                                     <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveFullscreenBtn" hidden>Full Screen</button>
                                     <button type="button" class="sku-drive-btn sku-drive-btn-primary" id="skuDriveDownloadMergedBtn">Download Merged PDF</button>
                                 </div>
                             </div>
-                            <div class="sku-drive-meta" id="skuDriveMeta"></div>
                         </section>
 
                         <div class="sku-drive-workspace-columns">
@@ -802,7 +805,6 @@
                                     <div class="sku-drive-drop-header">
                                         <p class="sku-drive-drop-title" id="skuDriveDroppedTitle">Dropped folder (0)</p>
                                         <div class="sku-drive-drop-header-actions">
-                                            <button type="button" class="sku-drive-undo-btn" id="skuDriveUndoBtn" hidden>Undo last</button>
                                             <button type="button" class="sku-drive-drop-open-btn" id="skuDriveDroppedOpenBtn" aria-pressed="false" title="Open dropped folder">Open</button>
                                         </div>
                                     </div>
