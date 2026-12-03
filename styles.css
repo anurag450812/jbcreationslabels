@@ -4150,3 +4150,169 @@ body.sku-drive-resizing .sku-drive-drop-resize::after {
         width: auto;
     }
 }
+
+
+/* ============================================
+   STOCK REFILL ZIP TAB
+   ============================================ */
+.stock-refill-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-width: 900px;
+    margin: 0 auto;
+}
+
+.stock-refill-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.stock-refill-btn {
+    min-height: 40px;
+    padding: 0 18px;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #1f2937;
+    font-size: 0.92rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.stock-refill-btn:hover:not(:disabled) {
+    border-color: var(--primary-color);
+    background: #f5f7ff;
+}
+
+.stock-refill-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+.stock-refill-btn-primary {
+    border-color: var(--primary-color);
+    background: var(--primary-color);
+    color: #ffffff;
+}
+
+.stock-refill-btn-primary:hover:not(:disabled) {
+    background: var(--primary-dark);
+}
+
+.stock-refill-pinset {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding: 0 14px;
+    border: 1.5px dashed #cbd5e1;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #475569;
+    font-size: 0.88rem;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.stock-refill-pinset input[type="file"] {
+    display: none;
+}
+
+.stock-refill-pinset:hover,
+.stock-refill-pinset.is-dragging {
+    border-color: var(--primary-color);
+    background: #f5f7ff;
+}
+
+.stock-refill-pinset.has-files {
+    border-style: solid;
+    border-color: #a5b4fc;
+    color: #3730a3;
+    font-weight: 600;
+}
+
+#stock-refill-tab-content [hidden] {
+    display: none !important;
+}
+
+.stock-refill-status {
+    padding: 8px 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    background: #f8fafc;
+    color: #334155;
+    font-size: 0.88rem;
+}
+
+.stock-refill-status.is-error {
+    border-color: #fecaca;
+    background: #fef2f2;
+    color: #b91c1c;
+}
+
+.stock-refill-summary {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.stock-refill-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+}
+
+.stock-refill-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    background: #ffffff;
+}
+
+.stock-refill-stat strong {
+    color: #111827;
+    font-size: 1.3rem;
+    line-height: 1.1;
+}
+
+.stock-refill-stat span {
+    color: #64748b;
+    font-size: 0.78rem;
+}
+
+.stock-refill-list {
+    width: 100%;
+    padding: 8px 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    background: #ffffff;
+    font-size: 0.85rem;
+}
+
+.stock-refill-list summary {
+    color: #1f2937;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.stock-refill-list ul {
+    max-height: 260px;
+    margin: 8px 0 0;
+    padding-left: 18px;
+    overflow-y: auto;
+    color: #334155;
+}
+
+@media (max-width: 640px) {
+    .stock-refill-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}

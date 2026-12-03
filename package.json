@@ -5,9 +5,10 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "npm run test:stock-match && npm run test:sku-drive",
+    "test": "npm run test:stock-match && npm run test:sku-drive && npm run test:stock-refill",
     "test:stock-match": "node test/stock-sku-match.test.js",
     "test:sku-drive": "node test/sku-drive-parser.test.js",
+    "test:stock-refill": "node test/stock-refill.test.js",
     "desktop": "electron .",
     "build:win": "electron-builder --win portable",
     "build:installer": "electron-builder --win nsis"

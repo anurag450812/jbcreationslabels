@@ -12977,3 +12977,471 @@ function openSkuDriveFullPreview(fileId, title) {
         // Keyboard Lock is optional.
     }
 }
+
+
+// ============================================
+// STOCK REFILL ZIP (browser port of stock_refil_pages.py)
+// STOCK ANALYSIS "Prints" + "SKU" (right of "Available") -> exact {sku}.pdf
+// from the Drive test folder -> "{sku} {rounded} sets.pdf"; optional pinset
+// merge split into 150-page parts + totalpinset={pages}.xyz; one ZIP download.
+// ============================================
+function stockRefillParsePrints(value) {
+    const text = String(value == null ? '' : value).trim();
+    if (!/^[+-]?\d+$/.test(text)) return null;
+    const parsed = parseInt(text, 10);
+    return Number.isFinite(parsed) ? parsed : null;
+}
+
+function stockRefillRoundSets(prints) {
+    const rounded = Math.ceil(prints / 25) * 25;
+    return prints === 0 && rounded === 0 ? 25 : rounded;
+}
+
+function stockRefillSafeName(name) {
+    return String(name == null ? '' : name).replace(/[\\/:*?"<>|]/g, '-');
+}
+
+function stockRefillOutputName(sku, rounded) {
+    return `${stockRefillSafeName(sku)} ${rounded} sets.pdf`;
+}
+
+function stockRefillFindExactPdf(sku, driveFiles) {
+    const expected = `${String(sku == null ? '' : sku)}.pdf`.toLowerCase();
+    return (driveFiles || []).find(file => file && String(file.name || '').toLowerCase() === expected) || null;
+}
+
+function stockRefillBuildPlan(rows, driveFiles) {
+    const filesByName = new Map();
+    (driveFiles || []).forEach(file => {
+        const key = String((file && file.name) || '').toLowerCase();
+        if (key && !filesByName.has(key)) filesByName.set(key, file);
+    });
+
+    const items = [];
+    const missing = [];
+    const skipped = [];
+
+    (rows || []).forEach(row => {
+        const sku = String((row && row.sku) || '').trim();
+        const printsText = String(row && row.prints != null ? row.prints : '').trim();
+        const rowNumber = row && row.row;
+
+        if (!sku || !printsText) {
+            if (sku || printsText) skipped.push({ row: rowNumber, sku, prints: printsText, reason: 'empty Prints or SKU' });
+            return;
+        }
+
+        const prints = stockRefillParsePrints(printsText);
+        if (prints === null) {
+            skipped.push({ row: rowNumber, sku, prints: printsText, reason: 'Prints is not a whole number' });
+            return;
+        }
+        if (prints < 0) {
+            skipped.push({ row: rowNumber, sku, prints: printsText, reason: 'negative Prints' });
+            return;
+        }
+
+        const rounded = stockRefillRoundSets(prints);
+        const file = filesByName.get(`${sku}.pdf`.toLowerCase());
+
+        if (!file) {
+            missing.push({ row: rowNumber, sku, prints, rounded });
+            return;
+        }
+
+        items.push({
+            row: rowNumber,
+            sku,
+            prints,
+            rounded,
+            fileId: file.id,
+            sourceName: file.name,
+            outName: stockRefillOutputName(sku, rounded)
+        });
+    });
+
+    return { items, missing, skipped };
+}
+
+function stockRefillSplitPlan(totalPages, maxPages) {
+    const max = Number(maxPages) > 0 ? Number(maxPages) : 150;
+    const parts = [];
+    if (!totalPages || totalPages <= 0) return parts;
+
+    for (let start = 0; start < totalPages; start += max) {
+        parts.push({
+            name: `pinset-1set part${parts.length + 1}.pdf`,
+            start,
+            end: Math.min(start + max, totalPages)
+        });
+    }
+
+    return parts;
+}
+
+function stockRefillTotalPinsetName(totalPages) {
+    return `totalpinset=${totalPages}.xyz`;
+}
+
+function stockRefillSortPinsetFiles(files) {
+    return (files || [])
+        .filter(file => file && /\.pdf$/i.test(file.name || '') && String(file.name).toLowerCase() !== 'merged_document.pdf')
+        .slice()
+        .sort((left, right) => {
+            const a = String(left.name).toUpperCase();
+            const b = String(right.name).toUpperCase();
+            return a < b ? -1 : a > b ? 1 : 0;
+        });
+}
+
+function stockRefillZipName(date) {
+    const value = date instanceof Date ? date : new Date();
+    const pad = number => String(number).padStart(2, '0');
+    return `stock-refill_${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}.zip`;
+}
+
+const STOCK_REFILL_FETCH_CONCURRENCY = 8;
+const STOCK_REFILL_PINSET_MAX_PAGES = 150;
+const STOCK_REFILL_JSZIP_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+
+const stockRefillState = {
+    pinsetFiles: [],
+    running: false,
+    lastZipBlob: null,
+    lastZipName: ''
+};
+let stockRefillJsZipPromise = null;
+
+const stockRefillBuildBtn = document.getElementById('stockRefillBuildBtn');
+const stockRefillPinsetArea = document.getElementById('stockRefillPinsetArea');
+const stockRefillPinsetInput = document.getElementById('stockRefillPinsetInput');
+const stockRefillPinsetLabel = document.getElementById('stockRefillPinsetLabel');
+const stockRefillPinsetClearBtn = document.getElementById('stockRefillPinsetClearBtn');
+const stockRefillStatus = document.getElementById('stockRefillStatus');
+const stockRefillSummary = document.getElementById('stockRefillSummary');
+
+function stockRefillSetStatus(text, isError = false) {
+    if (!stockRefillStatus) return;
+    stockRefillStatus.textContent = text || '';
+    stockRefillStatus.hidden = !text;
+    stockRefillStatus.classList.toggle('is-error', !!isError);
+}
+
+function stockRefillRenderPinset() {
+    const count = stockRefillState.pinsetFiles.length;
+    if (stockRefillPinsetLabel) {
+        stockRefillPinsetLabel.textContent = count > 0
+            ? `${count} pinset PDF${count === 1 ? '' : 's'}`
+            : '+ Pinset PDFs (optional)';
+    }
+    if (stockRefillPinsetArea) stockRefillPinsetArea.classList.toggle('has-files', count > 0);
+    if (stockRefillPinsetClearBtn) stockRefillPinsetClearBtn.hidden = count === 0;
+}
+
+function stockRefillAddPinsetFiles(fileList) {
+    const existing = new Set(stockRefillState.pinsetFiles.map(file => `${file.name}|${file.size}`));
+    Array.from(fileList || []).forEach(file => {
+        if (!file || !/\.pdf$/i.test(file.name || '')) return;
+        const key = `${file.name}|${file.size}`;
+        if (existing.has(key)) return;
+        existing.add(key);
+        stockRefillState.pinsetFiles.push(file);
+    });
+    stockRefillRenderPinset();
+}
+
+function stockRefillLoadJsZip() {
+    if (window.JSZip) return Promise.resolve(window.JSZip);
+    if (!stockRefillJsZipPromise) {
+        stockRefillJsZipPromise = new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = STOCK_REFILL_JSZIP_URL;
+            script.async = true;
+            script.onload = () => (window.JSZip ? resolve(window.JSZip) : reject(new Error('JSZip did not load.')));
+            script.onerror = () => {
+                stockRefillJsZipPromise = null;
+                reject(new Error('Could not load the ZIP library. Check the internet connection.'));
+            };
+            document.head.appendChild(script);
+        });
+    }
+    return stockRefillJsZipPromise;
+}
+
+async function stockRefillFetchPdfs(fileIds, onProgress) {
+    const ids = [...new Set((fileIds || []).filter(Boolean))];
+    const results = new Map();
+    const failures = [];
+    let cursor = 0;
+    let done = 0;
+
+    if (onProgress) onProgress(0, ids.length);
+
+    const workers = Array.from({ length: Math.min(STOCK_REFILL_FETCH_CONCURRENCY, ids.length) }, async () => {
+        while (cursor < ids.length) {
+            const fileId = ids[cursor++];
+            try {
+                results.set(fileId, await skuDriveFetchPdfBytes(fileId));
+            } catch (error) {
+                failures.push({ fileId, message: error.message || String(error) });
+            }
+            done += 1;
+            if (onProgress) onProgress(done, ids.length);
+        }
+    });
+
+    await Promise.all(workers);
+    return { results, failures };
+}
+
+async function stockRefillBuildPinsetParts(files) {
+    const sorted = stockRefillSortPinsetFiles(files);
+    const pageRefs = [];
+    const failed = [];
+    let mergedCount = 0;
+
+    for (const file of sorted) {
+        try {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            const doc = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
+            const pageCount = doc.getPageCount();
+            for (let index = 0; index < pageCount; index++) pageRefs.push({ doc, index });
+            mergedCount += 1;
+        } catch (error) {
+            console.error('Could not append pinset PDF:', file.name, error);
+            failed.push(file.name);
+        }
+    }
+
+    const totalPages = pageRefs.length;
+    const parts = [];
+
+    for (const part of stockRefillSplitPlan(totalPages, STOCK_REFILL_PINSET_MAX_PAGES)) {
+        const output = await PDFLib.PDFDocument.create();
+        let cursor = part.start;
+
+        while (cursor < part.end) {
+            const doc = pageRefs[cursor].doc;
+            const indices = [];
+            while (cursor < part.end && pageRefs[cursor].doc === doc) {
+                indices.push(pageRefs[cursor].index);
+                cursor += 1;
+            }
+            const pages = await output.copyPages(doc, indices);
+            pages.forEach(page => output.addPage(page));
+        }
+
+        parts.push({ name: part.name, pages: part.end - part.start, bytes: await output.save() });
+    }
+
+    return { parts, totalPages, failed, mergedCount };
+}
+
+function stockRefillDownloadBlob(blob, fileName) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+function stockRefillRenderSummary(report) {
+    if (!stockRefillSummary) return;
+    stockRefillSummary.innerHTML = '';
+
+    const stats = document.createElement('div');
+    stats.className = 'stock-refill-stats';
+    [
+        [`${report.items.length}`, 'SKU set PDFs'],
+        [`${report.missing.length}`, 'Missing SKUs'],
+        [`${report.pinsetParts}`, 'Pinset parts'],
+        [`${report.pinsetPages}`, 'Pinset pages']
+    ].forEach(([value, label]) => {
+        const stat = document.createElement('div');
+        stat.className = 'stock-refill-stat';
+        const strong = document.createElement('strong');
+        strong.textContent = value;
+        const span = document.createElement('span');
+        span.textContent = label;
+        stat.append(strong, span);
+        stats.appendChild(stat);
+    });
+    stockRefillSummary.appendChild(stats);
+
+    if (stockRefillState.lastZipBlob) {
+        const again = document.createElement('button');
+        again.type = 'button';
+        again.className = 'stock-refill-btn stock-refill-btn-quiet';
+        again.textContent = `Download ${stockRefillState.lastZipName} again`;
+        again.addEventListener('click', () => {
+            if (stockRefillState.lastZipBlob) stockRefillDownloadBlob(stockRefillState.lastZipBlob, stockRefillState.lastZipName);
+        });
+        stockRefillSummary.appendChild(again);
+    }
+
+    const addList = (title, entries, open) => {
+        if (!entries.length) return;
+        const details = document.createElement('details');
+        details.className = 'stock-refill-list';
+        details.open = !!open;
+        const summary = document.createElement('summary');
+        summary.textContent = `${title} (${entries.length})`;
+        const list = document.createElement('ul');
+        entries.forEach(text => {
+            const item = document.createElement('li');
+            item.textContent = text;
+            list.appendChild(item);
+        });
+        details.append(summary, list);
+        stockRefillSummary.appendChild(details);
+    };
+
+    addList('Missing SKUs (no exact SKU.pdf in Drive test folder)', report.missing.map(entry => `${entry.sku}.pdf - ${entry.rounded} sets`), true);
+    addList('Could not fetch', report.fetchFailed, true);
+    addList('Pinset PDFs that could not be read', report.pinsetFailed, true);
+    addList('Skipped sheet rows', report.skipped.map(entry => `Row ${entry.row}: ${entry.sku || '-'} (${entry.reason}${entry.prints ? `: ${entry.prints}` : ''})`), false);
+    addList('Files in ZIP', report.zipFiles, false);
+
+    stockRefillSummary.hidden = false;
+}
+
+async function runStockRefillBuild() {
+    if (stockRefillState.running) return;
+
+    if (!GOOGLE_SHEETS_CONFIG.webAppUrl) {
+        stockRefillSetStatus('Google Sheets is not configured.', true);
+        return;
+    }
+
+    stockRefillState.running = true;
+    if (stockRefillBuildBtn) stockRefillBuildBtn.disabled = true;
+    if (stockRefillSummary) stockRefillSummary.hidden = true;
+
+    try {
+        stockRefillSetStatus('Reading STOCK ANALYSIS and Drive test folder...');
+        const jsZipPromise = stockRefillLoadJsZip();
+        jsZipPromise.catch(() => {});
+
+        const [sheetResult, listResult] = await Promise.all([
+            postToSheets({ action: 'getStockAnalysisPrints' }),
+            postToSheets({ action: 'listDriveTestPdfs', folderId: SKU_DRIVE_TEST_FOLDER_ID })
+        ]);
+
+        if (!sheetResult || !Array.isArray(sheetResult.rows)) {
+            const message = sheetResult && sheetResult.message ? String(sheetResult.message) : '';
+            if (!message || /unknown action/i.test(message)) {
+                throw new Error('Apps Script needs the v34 update (getStockAnalysisPrints). Deploy the latest google-apps-script.js as a new version.');
+            }
+            throw new Error(message);
+        }
+        if (!listResult || !listResult.success) {
+            throw new Error((listResult && listResult.message) || 'Could not list Drive PDFs.');
+        }
+
+        const plan = stockRefillBuildPlan(sheetResult.rows, listResult.files || []);
+        const pinsetFiles = stockRefillState.pinsetFiles.slice();
+
+        if (plan.items.length === 0 && pinsetFiles.length === 0) {
+            stockRefillRenderSummary({ ...plan, pinsetParts: 0, pinsetPages: 0, fetchFailed: [], pinsetFailed: [], zipFiles: [] });
+            stockRefillSetStatus('Nothing to add to the ZIP.', true);
+            return;
+        }
+
+        const { results, failures } = await stockRefillFetchPdfs(plan.items.map(item => item.fileId), (done, total) => {
+            if (total > 0) stockRefillSetStatus(`Fetching SKU PDFs ${done}/${total}...`);
+        });
+
+        let pinset = { parts: [], totalPages: 0, failed: [], mergedCount: 0 };
+        if (pinsetFiles.length > 0) {
+            stockRefillSetStatus(`Merging ${pinsetFiles.length} pinset PDF${pinsetFiles.length === 1 ? '' : 's'}...`);
+            pinset = await stockRefillBuildPinsetParts(pinsetFiles);
+        }
+
+        stockRefillSetStatus('Creating ZIP...');
+        const JSZip = await jsZipPromise;
+        const zip = new JSZip();
+        const zipFiles = [];
+        const addedItems = [];
+
+        plan.items.forEach(item => {
+            const bytes = results.get(item.fileId);
+            if (!bytes) return;
+            if (!zipFiles.includes(item.outName)) {
+                zipFiles.push(item.outName);
+                addedItems.push(item);
+            }
+            zip.file(item.outName, bytes.slice());
+        });
+
+        if (pinset.totalPages > 0) {
+            pinset.parts.forEach(part => {
+                zip.file(part.name, part.bytes);
+                zipFiles.push(part.name);
+            });
+            const totalName = stockRefillTotalPinsetName(pinset.totalPages);
+            zip.file(totalName, 'hello');
+            zipFiles.push(totalName);
+        }
+
+        if (zipFiles.length === 0) throw new Error('No files could be added to the ZIP.');
+
+        const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+        const zipName = stockRefillZipName(new Date());
+        stockRefillState.lastZipBlob = blob;
+        stockRefillState.lastZipName = zipName;
+        stockRefillDownloadBlob(blob, zipName);
+
+        const failedNames = failures.map(failure => {
+            const item = plan.items.find(entry => entry.fileId === failure.fileId);
+            return `${item ? item.sourceName : failure.fileId}: ${failure.message}`;
+        });
+
+        stockRefillRenderSummary({
+            items: addedItems,
+            missing: plan.missing,
+            skipped: plan.skipped,
+            pinsetParts: pinset.parts.length,
+            pinsetPages: pinset.totalPages,
+            fetchFailed: failedNames,
+            pinsetFailed: pinset.failed,
+            zipFiles
+        });
+        stockRefillSetStatus(`Downloaded ${zipName} - ${zipFiles.length} file${zipFiles.length === 1 ? '' : 's'}.`, failures.length > 0);
+    } catch (error) {
+        console.error('Stock refill ZIP failed:', error);
+        stockRefillSetStatus(error.message || 'Could not build the ZIP.', true);
+    } finally {
+        stockRefillState.running = false;
+        if (stockRefillBuildBtn) stockRefillBuildBtn.disabled = false;
+    }
+}
+
+if (stockRefillBuildBtn) stockRefillBuildBtn.addEventListener('click', runStockRefillBuild);
+if (stockRefillPinsetInput) {
+    stockRefillPinsetInput.addEventListener('change', event => {
+        stockRefillAddPinsetFiles(event.target.files);
+        event.target.value = '';
+    });
+}
+if (stockRefillPinsetArea) {
+    stockRefillPinsetArea.addEventListener('dragover', event => {
+        event.preventDefault();
+        stockRefillPinsetArea.classList.add('is-dragging');
+    });
+    stockRefillPinsetArea.addEventListener('dragleave', () => stockRefillPinsetArea.classList.remove('is-dragging'));
+    stockRefillPinsetArea.addEventListener('drop', event => {
+        event.preventDefault();
+        stockRefillPinsetArea.classList.remove('is-dragging');
+        stockRefillAddPinsetFiles(event.dataTransfer && event.dataTransfer.files);
+    });
+}
+if (stockRefillPinsetClearBtn) {
+    stockRefillPinsetClearBtn.addEventListener('click', () => {
+        stockRefillState.pinsetFiles = [];
+        stockRefillRenderPinset();
+    });
+}
+stockRefillRenderPinset();

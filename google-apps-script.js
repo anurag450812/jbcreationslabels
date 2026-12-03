@@ -2422,6 +2422,10 @@ doPost = function(e) {
       return handleWriteOrdersAndGetStockAnalysis(data);
     }
     
+    if (data.action === 'getStockAnalysisPrints') {
+      return handleGetStockAnalysisPrints(data);
+    }
+    
     if (data.action === 'listDriveTestPdfs') {
       return handleListDriveTestPdfs(data);
     }
@@ -2494,4 +2498,72 @@ if (typeof module !== 'undefined' && module && module.exports) {
     findExactStockRowIndexes: findExactStockRowIndexes,
     planStockDeductions: planStockDeductions
   };
+}
+
+
+// ============================================
+// STOCK REFILL ZIP (v34) - read-only
+// Mirrors stock_refil_pages.py: STOCK ANALYSIS row 1 headers, column "Prints"
+// and the "SKU" column immediately to the right of "Available".
+// Returns display values (like gspread get_all_values); the browser applies
+// the same integer / >= 0 / round-up-to-25 rules. Never writes to the sheet.
+// ============================================
+function handleGetStockAnalysisPrints(data) {
+  try {
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('STOCK ANALYSIS');
+    if (!sheet) {
+      return jsonResponse({ success: false, message: "Sheet 'STOCK ANALYSIS' not found" });
+    }
+
+    var values = sheet.getDataRange().getDisplayValues();
+    if (!values || values.length === 0) {
+      return jsonResponse({ success: true, rows: [], printsColumn: 0, skuColumn: 0 });
+    }
+
+    var headers = values[0];
+    var printsIdx = -1;
+    var availableIdx = -1;
+    var skuIdx = -1;
+
+    for (var i = 0; i < headers.length; i++) {
+      var header = String(headers[i]).trim().toLowerCase();
+      if (header === 'prints') {
+        printsIdx = i;
+      } else if (header === 'available') {
+        availableIdx = i;
+      }
+    }
+
+    if (availableIdx !== -1 && (availableIdx + 1) < headers.length
+        && String(headers[availableIdx + 1]).trim().toLowerCase() === 'sku') {
+      skuIdx = availableIdx + 1;
+    }
+
+    if (printsIdx === -1 || skuIdx === -1) {
+      return jsonResponse({
+        success: false,
+        message: "Required columns ('Prints' or 'SKU' beside 'Available') were not found in STOCK ANALYSIS row 1.",
+        printsColumn: printsIdx + 1,
+        availableColumn: availableIdx + 1
+      });
+    }
+
+    var rows = [];
+    for (var r = 1; r < values.length; r++) {
+      var sku = String(values[r][skuIdx] || '').trim();
+      var prints = String(values[r][printsIdx] || '').trim();
+      if (!sku && !prints) continue;
+      rows.push({ row: r + 1, sku: sku, prints: prints });
+    }
+
+    return jsonResponse({
+      success: true,
+      printsColumn: printsIdx + 1,
+      skuColumn: skuIdx + 1,
+      rows: rows
+    });
+  } catch (error) {
+    Logger.log('Error in handleGetStockAnalysisPrints: ' + error.toString());
+    return jsonResponse({ success: false, message: error.toString() });
+  }
 }
