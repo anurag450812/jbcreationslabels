@@ -2038,6 +2038,370 @@ function appendDailyParchiSkuPrintsInternal(pairs, useYesterdayDate, deferFlush)
   };
 }
 
+// ============================================
+// SKU TO PDF (DRIVE) AUTOMATION ENDPOINTS
+// Browser-compatible SKU automation with Google Drive PDF management
+// ============================================
+
+/**
+ * Handles the writeOrdersAndGetStockAnalysis action for browser-based SKU automation.
+ * Clears ORDERS!A2:A, writes SKUs, flushes, waits for pivot recalculation, reads STOCK ANALYSIS!C:D.
+ * 
+ * @param {Object} data - Contains skus array and optional waitTimeSeconds
+ * @returns {Object} JSON response with filtered non-stock SKUs and quantities
+ */
+function handleWriteOrdersAndGetStockAnalysis(data) {
+  try {
+    var skus = data.skus || [];
+    var waitTimeSeconds = data.waitTimeSeconds || 3;
+    
+    if (!Array.isArray(skus) || skus.length === 0) {
+      return jsonResponse({
+        success: false,
+        message: 'No SKUs provided'
+      });
+    }
+    
+    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    var ordersSheet = spreadsheet.getSheetByName('ORDERS');
+    
+    if (!ordersSheet) {
+      return jsonResponse({
+        success: false,
+        message: 'ORDERS sheet not found'
+      });
+    }
+    
+    // 1. Clear existing data in ORDERS!A2:A
+    var lastRow = ordersSheet.getLastRow();
+    if (lastRow >= 2) {
+      ordersSheet.getRange(2, 1, lastRow - 1, 1).clearContent();
+      Logger.log('Cleared ORDERS!A2:A' + lastRow);
+    }
+    
+    // 2. Write new SKUs starting at A2
+    var skuRows = skus.map(function(sku) { return [String(sku).trim()]; });
+    ordersSheet.getRange(2, 1, skuRows.length, 1).setValues(skuRows);
+    
+    // 3. Resize sheet to remove extra rows (avoid ghost rows)
+    var desiredRows = 1 + skuRows.length; // Header + data
+    if (ordersSheet.getMaxRows() > desiredRows) {
+      ordersSheet.deleteRows(desiredRows + 1, ordersSheet.getMaxRows() - desiredRows);
+    }
+    
+    Logger.log('Wrote ' + skuRows.length + ' SKUs to ORDERS!A2:A');
+    
+    // 4. Flush and wait for STOCK ANALYSIS pivot to recalculate
+    SpreadsheetApp.flush();
+    Utilities.sleep(waitTimeSeconds * 1000);
+    
+    // 5. Read STOCK ANALYSIS!C:D and filter non-stock SKUs
+    var stockAnalysisSheet = spreadsheet.getSheetByName('STOCK ANALYSIS');
+    if (!stockAnalysisSheet) {
+      return jsonResponse({
+        success: false,
+        message: 'STOCK ANALYSIS sheet not found'
+      });
+    }
+    
+    var allRows = stockAnalysisSheet.getDataRange().getValues();
+    var filteredSkus = [];
+    
+    // Skip header row (index 0), filter out blank SKUs, Grand Total, and non-positive quantities
+    for (var i = 1; i < allRows.length; i++) {
+      var skuCell = String(allRows[i][2] || '').trim(); // Column C
+      var quantityCell = allRows[i][3]; // Column D
+      
+      // Skip blank SKUs, "Grand Total", and non-positive quantities
+      if (!skuCell || skuCell.toLowerCase() === 'grand total') continue;
+      
+      var quantity = Number(quantityCell);
+      if (isNaN(quantity) || quantity <= 0) continue;
+      
+      filteredSkus.push({
+        sku: skuCell,
+        quantity: quantity
+      });
+    }
+    
+    Logger.log('Filtered ' + filteredSkus.length + ' non-stock SKUs from STOCK ANALYSIS');
+    
+    return jsonResponse({
+      success: true,
+      message: 'Orders written and stock analysis retrieved',
+      skusWritten: skuRows.length,
+      nonStockSkus: filteredSkus
+    });
+    
+  } catch (error) {
+    Logger.log('Error in handleWriteOrdersAndGetStockAnalysis: ' + error.toString());
+    return jsonResponse({
+      success: false,
+      message: 'Error: ' + error.toString()
+    });
+  }
+}
+
+/**
+ * Lists PDF files in a Google Drive folder (recursively if needed).
+ * 
+ * @param {Object} data - Contains folderId
+ * @returns {Object} JSON response with array of PDF file metadata
+ */
+function handleListDriveTestPdfs(data) {
+  try {
+    var folderId = data.folderId || '1LcyWvc48OMt1AdNXNsNiQ_O9yjD1DdGU'; // Default test folder
+    
+    var folder = DriveApp.getFolderById(folderId);
+    var pdfFiles = [];
+    
+    // Recursive function to list PDFs in folder and subfolders
+    function listPdfsInFolder(currentFolder) {
+      var files = currentFolder.getFilesByType(MimeType.PDF);
+      
+      while (files.hasNext()) {
+        var file = files.next();
+        var fileName = file.getName();
+        
+        // Extract SKU key (filename without .pdf extension, normalized)
+        var skuKey = fileName.toLowerCase().replace(/\.pdf$/i, '').replace(/\s+/g, '');
+        
+        pdfFiles.push({
+          id: file.getId(),
+          name: fileName,
+          skuKey: skuKey,
+          size: file.getSize(),
+          mimeType: file.getMimeType(),
+          webViewLink: file.getUrl()
+        });
+      }
+      
+      // Recurse into subfolders
+      var subfolders = currentFolder.getFolders();
+      while (subfolders.hasNext()) {
+        listPdfsInFolder(subfolders.next());
+      }
+    }
+    
+    listPdfsInFolder(folder);
+    
+    Logger.log('Found ' + pdfFiles.length + ' PDF files in Drive folder ' + folderId);
+    
+    return jsonResponse({
+      success: true,
+      message: 'PDFs listed successfully',
+      files: pdfFiles,
+      count: pdfFiles.length
+    });
+    
+  } catch (error) {
+    Logger.log('Error in handleListDriveTestPdfs: ' + error.toString());
+    return jsonResponse({
+      success: false,
+      message: 'Error listing Drive PDFs: ' + error.toString(),
+      files: []
+    });
+  }
+}
+
+/**
+ * Fetches a PDF file from Google Drive and returns it as base64.
+ * 
+ * @param {Object} data - Contains fileId
+ * @returns {Object} JSON response with base64 PDF data
+ */
+function handleGetDrivePdfBase64(data) {
+  try {
+    var fileId = data.fileId;
+    
+    if (!fileId) {
+      return jsonResponse({
+        success: false,
+        message: 'No fileId provided'
+      });
+    }
+    
+    var file = DriveApp.getFileById(fileId);
+    var blob = file.getBlob();
+    var size = blob.getBytes().length;
+    
+    // Size guard: limit to 10MB to avoid memory issues
+    var maxSize = 10 * 1024 * 1024; // 10MB
+    if (size > maxSize) {
+      return jsonResponse({
+        success: false,
+        message: 'File too large: ' + (size / 1024 / 1024).toFixed(2) + 'MB (max 10MB)'
+      });
+    }
+    
+    var base64 = Utilities.base64Encode(blob.getBytes());
+    
+    Logger.log('Fetched PDF ' + file.getName() + ' (' + (size / 1024).toFixed(2) + 'KB) as base64');
+    
+    return jsonResponse({
+      success: true,
+      message: 'PDF fetched successfully',
+      base64: base64,
+      fileName: file.getName(),
+      size: size
+    });
+    
+  } catch (error) {
+    Logger.log('Error in handleGetDrivePdfBase64: ' + error.toString());
+    return jsonResponse({
+      success: false,
+      message: 'Error fetching PDF: ' + error.toString()
+    });
+  }
+}
+
+/**
+ * Optional: Syncs expanded PDFs to a Drive output folder.
+ * Trashes old files in the output folder and copies <sku>_1.pdf .. <sku>_N.pdf.
+ * 
+ * @param {Object} data - Contains outputFolderId and expandedPdfs array
+ * @returns {Object} JSON response with sync status
+ */
+function handleSyncDriveOutputFolder(data) {
+  try {
+    var outputFolderId = data.outputFolderId;
+    var expandedPdfs = data.expandedPdfs || []; // Array of {sku, copyIndex, sourceFileId}
+    
+    if (!outputFolderId) {
+      return jsonResponse({
+        success: false,
+        message: 'No outputFolderId provided'
+      });
+    }
+    
+    var outputFolder = DriveApp.getFolderById(outputFolderId);
+    
+    // 1. Trash all existing files in output folder
+    var existingFiles = outputFolder.getFiles();
+    var trashedCount = 0;
+    while (existingFiles.hasNext()) {
+      var file = existingFiles.next();
+      file.setTrashed(true);
+      trashedCount++;
+    }
+    
+    Logger.log('Trashed ' + trashedCount + ' existing files in output folder');
+    
+    // 2. Copy expanded PDFs with <sku>_<index>.pdf naming
+    var copiedCount = 0;
+    for (var i = 0; i < expandedPdfs.length; i++) {
+      var item = expandedPdfs[i];
+      var sourceFile = DriveApp.getFileById(item.sourceFileId);
+      var newFileName = item.sku + '_' + item.copyIndex + '.pdf';
+      
+      sourceFile.makeCopy(newFileName, outputFolder);
+      copiedCount++;
+    }
+    
+    Logger.log('Copied ' + copiedCount + ' expanded PDFs to output folder');
+    
+    return jsonResponse({
+      success: true,
+      message: 'Output folder synced successfully',
+      trashedCount: trashedCount,
+      copiedCount: copiedCount
+    });
+    
+  } catch (error) {
+    Logger.log('Error in handleSyncDriveOutputFolder: ' + error.toString());
+    return jsonResponse({
+      success: false,
+      message: 'Error syncing output folder: ' + error.toString()
+    });
+  }
+}
+
+/**
+ * Update doPost to handle new SKU Drive automation actions
+ */
+var originalDoPost = doPost;
+doPost = function(e) {
+  try {
+    var data;
+    if (e.postData && e.postData.contents) {
+      data = JSON.parse(e.postData.contents);
+    } else if (e.parameter && e.parameter.data) {
+      data = JSON.parse(e.parameter.data);
+    } else {
+      throw new Error('No data received');
+    }
+    
+    Logger.log("doPost action: " + data.action);
+    
+    // New SKU Drive automation actions
+    if (data.action === 'writeOrdersAndGetStockAnalysis') {
+      return handleWriteOrdersAndGetStockAnalysis(data);
+    }
+    
+    if (data.action === 'listDriveTestPdfs') {
+      return handleListDriveTestPdfs(data);
+    }
+    
+    if (data.action === 'getDrivePdfBase64') {
+      return handleGetDrivePdfBase64(data);
+    }
+    
+    if (data.action === 'syncDriveOutputFolder') {
+      return handleSyncDriveOutputFolder(data);
+    }
+    
+    // Fall back to original doPost for existing actions
+    return originalDoPost(e);
+    
+  } catch (error) {
+    Logger.log("Error in doPost: " + error.toString());
+    return jsonResponse({
+      success: false,
+      message: error.toString()
+    });
+  }
+};
+
+/**
+ * Update doGet to handle new SKU Drive automation GET actions
+ */
+var originalDoGet = doGet;
+doGet = function(e) {
+  var action = e.parameter ? e.parameter.action : null;
+  
+  // New actions don't need GET endpoints currently, but keep for future
+  
+  // Fall back to original doGet
+  if (originalDoGet) {
+    return originalDoGet(e);
+  }
+  
+  return jsonResponse({
+    status: 'ok',
+    message: 'JB Creations Stock Update API with SKU Drive Automation',
+    timestamp: new Date().toISOString(),
+    availableActions: [
+      'deductStock', 
+      'savePriorityLabels', 
+      'getPriorityLabels', 
+      'saveLabelCriteria', 
+      'getLabelCriteria', 
+      'saveAppConfig', 
+      'getAppConfig', 
+      'appendFbfOrders', 
+      'saveSkuList', 
+      'getSkuList', 
+      'appendDailyParchiSkuPrints', 
+      'processFbfOrders', 
+      'syncConsolidatedToLast30Days',
+      'writeOrdersAndGetStockAnalysis',
+      'listDriveTestPdfs',
+      'getDrivePdfBase64',
+      'syncDriveOutputFolder'
+    ]
+  });
+};
+
 // Node-only export so the stock matcher can be tested outside Apps Script.
 // Apps Script has no `module`, so this block does not run in the sheet.
 if (typeof module !== 'undefined' && module && module.exports) {

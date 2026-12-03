@@ -38,6 +38,9 @@
                 <button class="tab-btn" id="skuAutomationTabBtn" data-tab="sku-automation" onclick="switchTab('sku-automation')">
                     📦 SKU To New3 Automation
                 </button>
+                <button class="tab-btn" data-tab="sku-drive-automation" onclick="switchTab('sku-drive-automation')">
+                    🌐 SKU to PDF (Drive)
+                </button>
                 <button class="tab-btn" data-tab="return-extractor" onclick="switchTab('return-extractor')">
                     📤 Return Extractor
                 </button>
@@ -704,6 +707,123 @@
                 </section>
             </div>
             <!-- END SKU AUTOMATION TAB CONTENT -->
+
+            <!-- SKU DRIVE AUTOMATION TAB CONTENT -->
+            <div id="sku-drive-automation-tab-content" class="tab-content">
+                <section class="sku-drive-hero">
+                    <div class="results-card">
+                        <h3>🌐 SKU to PDF (Drive)</h3>
+                        <p>Browser-compatible SKU automation: upload order files, sync to Google Sheets, fetch PDFs from Google Drive, and manage your print queue with interactive thumbnails.</p>
+                    </div>
+                </section>
+
+                <!-- Step 1: Upload & Parse Order Files -->
+                <section class="sku-drive-upload-section">
+                    <div class="results-card">
+                        <h3>📁 Step 1: Upload Order Files</h3>
+                        <p>Upload Amazon, Meesho, and Flipkart order files (.xlsx, .xls, .csv, .txt)</p>
+                        
+                        <div class="upload-area" id="skuDriveUploadArea">
+                            <div class="upload-icon">📤</div>
+                            <h4>Drop order files here</h4>
+                            <p>or click to browse (multiple files supported)</p>
+                            <input type="file" id="skuDriveFileInput" accept=".xlsx,.xls,.csv,.txt" multiple>
+                        </div>
+                        
+                        <div class="button-group">
+                            <button class="btn btn-secondary" id="skuDriveClearFilesBtn" style="display: none;">
+                                🗑️ Clear Files
+                            </button>
+                            <button class="btn btn-primary" id="skuDriveParseBtn" disabled>
+                                🔍 Parse Order Files
+                            </button>
+                        </div>
+                        
+                        <div id="skuDriveFilesList" class="sku-drive-files-list" style="display: none;"></div>
+                        <div id="skuDriveParseSummary" class="sku-drive-parse-summary" style="display: none;"></div>
+                    </div>
+                </section>
+
+                <!-- Step 2: Sync to Sheets -->
+                <section class="sku-drive-sync-section">
+                    <div class="results-card">
+                        <h3>📊 Step 2: Sync to Google Sheets & Get Non-Stock SKUs</h3>
+                        <p>Write SKUs to ORDERS sheet and fetch non-stock items from STOCK ANALYSIS pivot</p>
+                        
+                        <div class="button-group">
+                            <button class="btn btn-primary" id="skuDriveSyncBtn" disabled>
+                                📤 Sync to Sheets & Fetch Non-Stock
+                            </button>
+                            <button class="btn btn-secondary" id="skuDriveLoadFromSheetBtn">
+                                📥 Load from Sheet Only
+                            </button>
+                        </div>
+                        
+                        <div id="skuDriveSyncStatus" class="sku-drive-sync-status" style="display: none;"></div>
+                        <div id="skuDriveNonStockList" class="sku-drive-non-stock-list" style="display: none;"></div>
+                    </div>
+                </section>
+
+                <!-- Step 3: Fetch PDFs & Manage -->
+                <section class="sku-drive-pdfs-section">
+                    <div class="results-card">
+                        <h3>📄 Step 3: Fetch PDFs from Google Drive</h3>
+                        <p>Load PDFs from your Google Drive test folder and manage the print queue</p>
+                        
+                        <div class="sku-drive-config-row">
+                            <label>
+                                <span>Google Drive Folder ID:</span>
+                                <input type="text" id="skuDriveFolderId" placeholder="1LcyWvc48OMt1AdNXNsNiQ_O9yjD1DdGU" value="1LcyWvc48OMt1AdNXNsNiQ_O9yjD1DdGU">
+                            </label>
+                        </div>
+                        
+                        <div class="button-group">
+                            <button class="btn btn-primary" id="skuDriveFetchPdfsBtn" disabled>
+                                🔄 Fetch PDFs from Drive
+                            </button>
+                            <button class="btn btn-secondary" id="skuDriveToggleViewBtn" style="display: none;">
+                                🔀 Toggle View (Expanded/Grouped)
+                            </button>
+                        </div>
+                        
+                        <div id="skuDriveFetchStatus" class="sku-drive-fetch-status" style="display: none;"></div>
+                        <div id="skuDriveMissingSkus" class="sku-drive-missing-skus" style="display: none;"></div>
+                        <div id="skuDrivePdfGrid" class="sku-drive-pdf-grid" style="display: none;"></div>
+                    </div>
+                </section>
+
+                <!-- Step 4: Actions -->
+                <section class="sku-drive-actions-section" style="display: none;" id="skuDriveActionsSection">
+                    <div class="results-card">
+                        <h3>⚡ Actions</h3>
+                        
+                        <div class="button-group">
+                            <button class="btn btn-success" id="skuDriveDownloadMergedBtn">
+                                ⬇️ Download Merged PDF
+                            </button>
+                            <button class="btn btn-secondary" id="skuDriveDownloadZipBtn">
+                                📦 Download ZIP
+                            </button>
+                            <button class="btn btn-secondary" id="skuDrivePrintBtn">
+                                🖨️ Print
+                            </button>
+                        </div>
+                        
+                        <div class="sku-drive-output-folder-row">
+                            <label>
+                                <span>Output Drive Folder ID (optional):</span>
+                                <input type="text" id="skuDriveOutputFolderId" placeholder="Enter folder ID to export">
+                            </label>
+                            <button class="btn btn-primary" id="skuDriveExportToDriveBtn">
+                                ☁️ Export to Drive
+                            </button>
+                        </div>
+                        
+                        <div id="skuDriveActionStatus" class="sku-drive-action-status"></div>
+                    </div>
+                </section>
+            </div>
+            <!-- END SKU DRIVE AUTOMATION TAB CONTENT -->
 
             <!-- RETURN EXTRACTOR TAB CONTENT -->
             <div id="return-extractor-tab-content" class="tab-content">
