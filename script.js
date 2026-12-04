@@ -12780,44 +12780,6 @@ let skuDriveIdbPromise = null;
 let skuDriveListingCache = null; // { files, savedAt }
 let skuDriveListingInflight = null;
 let skuDrivePdfCacheWritesSincePrune = 0;
-const SKU_DRIVE_FAST_API = '/api/drive';
-const skuDriveFileVersionById = new Map();
-let skuDriveFastPathDisabled = false;
-
-async function skuDriveFastFetchPdf(fileId) {
-    if (skuDriveFastPathDisabled || !/^https?:$/.test(location.protocol)) return null;
-    try {
-        const v = skuDriveFileVersionById.get(fileId) || '';
-        const res = await fetch(`${SKU_DRIVE_FAST_API}/file/${encodeURIComponent(fileId)}${v ? `?v=${encodeURIComponent(v)}` : ''}`, { credentials: 'same-origin' });
-        const ct = res.headers.get('content-type') || '';
-        if (res.status === 401 || res.status === 503 || (res.status === 404 && !ct.includes('application/json'))) {
-            skuDriveFastPathDisabled = true;
-            return null;
-        }
-        if (!res.ok || !ct.includes('application/pdf')) return null;
-        const bytes = new Uint8Array(await res.arrayBuffer());
-        return bytes.length > 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 ? bytes : null;
-    } catch (error) {
-        return null;
-    }
-}
-
-async function skuDriveFastList() {
-    if (skuDriveFastPathDisabled || !/^https?:$/.test(location.protocol)) return null;
-    try {
-        const res = await fetch(`${SKU_DRIVE_FAST_API}/list`, { credentials: 'same-origin' });
-        const ct = res.headers.get('content-type') || '';
-        if (res.status === 401 || res.status === 503 || (res.status === 404 && !ct.includes('application/json'))) {
-            skuDriveFastPathDisabled = true;
-            return null;
-        }
-        if (!res.ok || !ct.includes('application/json')) return null;
-        const data = await res.json();
-        return data && data.success && Array.isArray(data.files) && data.files.length > 0 ? data : null;
-    } catch (error) {
-        return null;
-    }
-}
 
 function skuDrivePdfCacheEntryUsable(entry, expectedSize) {
     return !!(entry && entry.bytes && entry.bytes.byteLength > 0 && (expectedSize == null || !entry.size || Number(entry.size) === Number(expectedSize)));
@@ -12967,7 +12929,6 @@ function skuDriveRememberFileSizes(files) {
     (files || []).forEach(file => {
         if (!file || !file.id) return;
         skuDriveFileSizeById.set(file.id, Number(file.size) || 0);
-        skuDriveFileVersionById.set(file.id, String(file.modifiedTime || file.size || ''));
     });
 }
 
@@ -12987,7 +12948,7 @@ async function skuDriveLoadCachedListing() {
 function skuDriveRefreshListing() {
     if (skuDriveListingInflight) return skuDriveListingInflight;
     skuDriveListingInflight = (async () => {
-        const r = (await skuDriveFastList()) || await postToSheets({ action: 'listDriveTestPdfs', folderId: SKU_DRIVE_TEST_FOLDER_ID });
+        const r = await postToSheets({ action: 'listDriveTestPdfs', folderId: SKU_DRIVE_TEST_FOLDER_ID });
         if (!r || !r.success) throw new Error((r && r.message) || 'Could not list Drive PDFs');
         const files = r.files || [];
         skuDriveListingCache = { files, savedAt: Date.now() };
@@ -13026,12 +12987,6 @@ function skuDriveFetchPdfBytes(fileId) {
         if (cached) {
             skuDriveState.pdfBytesCache.set(fileId, cached);
             return cached;
-        }
-        const fast = await skuDriveFastFetchPdf(fileId);
-        if (fast) {
-            skuDriveState.pdfBytesCache.set(fileId, fast);
-            skuDriveIdbPutPdf(fileId, fast);
-            return fast;
         }
         const result = await postToSheets({ action: 'getDrivePdfBase64', fileId });
         if (!result || result.success === false) {
