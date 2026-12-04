@@ -13681,7 +13681,7 @@ const skuSearchInput = document.getElementById('skuDriveSkuSearchInput');
 const skuSearchNote = document.getElementById('skuDriveSkuSearchToast');
 const skuSearchLogList = document.getElementById('skuDriveSkuSearchLog');
 const SKU_SEARCH_LOG_KEY = 'skuDrive:skuSearchLog';
-const SKU_SEARCH_LOG_MAX = 10;
+const SKU_SEARCH_LOG_MAX = 3;
 let skuSearchFiles = null;
 let skuSearchBusy = false;
 let skuSearchLog = [];
@@ -13757,6 +13757,7 @@ function skuSearchSetNote(state, value) {
 }
 
 skuSearchLog = skuSearchLoadLog();
+skuSearchSaveLog();
 skuSearchRenderLog();
 
 async function skuSearchListFiles(forceRefresh) {
