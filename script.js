@@ -12780,6 +12780,94 @@ let skuDriveIdbPromise = null;
 let skuDriveListingCache = null; // { files, savedAt }
 let skuDriveListingInflight = null;
 let skuDrivePdfCacheWritesSincePrune = 0;
+const SKU_DRIVE_FAST_API = '/api/drive';
+const skuDriveFileVersionById = new Map();
+let skuDriveFastPathDisabled = false;
+let skuDriveFastToken = null;
+let skuDriveFastTokenInflight = null;
+
+async function skuDriveFastFetchWithTimeout(url, options, ms) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    try {
+        return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+async function skuDriveGetFastToken(force) {
+    if (skuDriveFastPathDisabled || !/^https?:$/.test(location.protocol)) return null;
+    if (!force && skuDriveFastToken && skuDriveFastToken.expiresAt - Date.now() > 120000) {
+        return skuDriveFastToken.value;
+    }
+    if (skuDriveFastTokenInflight) return skuDriveFastTokenInflight;
+    skuDriveFastTokenInflight = (async () => {
+        try {
+            const res = await skuDriveFastFetchWithTimeout(`${SKU_DRIVE_FAST_API}/token`, { credentials: 'same-origin' }, 15000);
+            const ct = res.headers.get('content-type') || '';
+            if (res.status === 401 || res.status === 503 || (res.status === 404 && !ct.includes('application/json'))) {
+                skuDriveFastPathDisabled = true;
+                return null;
+            }
+            if (!res.ok) return null;
+            const data = await res.json();
+            if (!data.success || !data.accessToken) return null;
+            skuDriveFastToken = {
+                value: data.accessToken,
+                expiresAt: Number(data.expiresAt) || Date.now() + 30 * 60 * 1000
+            };
+            return skuDriveFastToken.value;
+        } catch (error) {
+            return null;
+        }
+    })().finally(() => {
+        skuDriveFastTokenInflight = null;
+    });
+    return skuDriveFastTokenInflight;
+}
+
+async function skuDriveFastFetchPdf(fileId) {
+    if (skuDriveFastPathDisabled || !/^https?:$/.test(location.protocol)) return null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+            const token = await skuDriveGetFastToken(attempt > 0);
+            if (!token) return null;
+            const res = await skuDriveFastFetchWithTimeout(
+                `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
+                { headers: { Authorization: `Bearer ${token}` } },
+                120000
+            );
+            if (res.status === 401 && attempt === 0) {
+                skuDriveFastToken = null;
+                continue;
+            }
+            if (!res.ok) return null;
+            const bytes = new Uint8Array(await res.arrayBuffer());
+            return bytes.length > 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 ? bytes : null;
+        } catch (error) {
+            return null;
+        }
+    }
+    return null;
+}
+
+async function skuDriveFastList(force) {
+    if (skuDriveFastPathDisabled || !/^https?:$/.test(location.protocol)) return null;
+    try {
+        const res = await skuDriveFastFetchWithTimeout(`${SKU_DRIVE_FAST_API}/list${force ? '?refresh=1' : ''}`, { credentials: 'same-origin' }, 20000);
+        const ct = res.headers.get('content-type') || '';
+        if (res.status === 401 || res.status === 503 || (res.status === 404 && !ct.includes('application/json'))) {
+            skuDriveFastPathDisabled = true;
+            return null;
+        }
+        if (!res.ok || !ct.includes('application/json')) return null;
+        const data = await res.json();
+        return data && data.success && Array.isArray(data.files) && data.files.length > 0 ? data : null;
+    } catch (error) {
+        return null;
+    }
+}
 
 function skuDrivePdfCacheEntryUsable(entry, expectedSize) {
     return !!(entry && entry.bytes && entry.bytes.byteLength > 0 && (expectedSize == null || !entry.size || Number(entry.size) === Number(expectedSize)));
@@ -12929,6 +13017,7 @@ function skuDriveRememberFileSizes(files) {
     (files || []).forEach(file => {
         if (!file || !file.id) return;
         skuDriveFileSizeById.set(file.id, Number(file.size) || 0);
+        skuDriveFileVersionById.set(file.id, String(file.modifiedTime || file.size || ''));
     });
 }
 
@@ -12945,10 +13034,10 @@ async function skuDriveLoadCachedListing() {
     return skuDriveListingCache;
 }
 
-function skuDriveRefreshListing() {
+function skuDriveRefreshListing(force) {
     if (skuDriveListingInflight) return skuDriveListingInflight;
     skuDriveListingInflight = (async () => {
-        const r = await postToSheets({ action: 'listDriveTestPdfs', folderId: SKU_DRIVE_TEST_FOLDER_ID });
+        const r = (await skuDriveFastList(!!force)) || await postToSheets({ action: 'listDriveTestPdfs', folderId: SKU_DRIVE_TEST_FOLDER_ID });
         if (!r || !r.success) throw new Error((r && r.message) || 'Could not list Drive PDFs');
         const files = r.files || [];
         skuDriveListingCache = { files, savedAt: Date.now() };
@@ -12962,7 +13051,7 @@ function skuDriveRefreshListing() {
 }
 
 async function skuDriveGetListingFiles(options = {}) {
-    if (options.forceRefresh) return (await skuDriveRefreshListing()).files || [];
+    if (options.forceRefresh) return (await skuDriveRefreshListing(true)).files || [];
     const cached = await skuDriveLoadCachedListing();
     if (cached && cached.files.length) {
         if (!skuDriveListingIsFresh(cached.savedAt, Date.now(), SKU_DRIVE_LIST_FRESH_MS)) {
@@ -12987,6 +13076,12 @@ function skuDriveFetchPdfBytes(fileId) {
         if (cached) {
             skuDriveState.pdfBytesCache.set(fileId, cached);
             return cached;
+        }
+        const fast = await skuDriveFastFetchPdf(fileId);
+        if (fast) {
+            skuDriveState.pdfBytesCache.set(fileId, fast);
+            skuDriveIdbPutPdf(fileId, fast);
+            return fast;
         }
         const result = await postToSheets({ action: 'getDrivePdfBase64', fileId });
         if (!result || result.success === false) {
