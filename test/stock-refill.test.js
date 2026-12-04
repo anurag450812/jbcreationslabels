@@ -1,5 +1,5 @@
 /**
- * Tests for the Stock Refill ZIP tab (browser port of stock_refil_pages.py)
+ * Tests for the Stock Refill ZIP helpers (browser port of stock_refil_pages.py)
  * Run: node test/stock-refill.test.js
  */
 const assert = require('assert');
@@ -34,10 +34,8 @@ const h = loadFunctions([
     'stockRefillOutputName',
     'stockRefillFindExactPdf',
     'stockRefillBuildPlan',
-    'stockRefillSplitPlan',
-    'stockRefillTotalPinsetName',
-    'stockRefillSortPinsetFiles',
-    'stockRefillZipName'
+    'stockRefillZipName',
+    'stockRefillComposeZipEntries'
 ]);
 
 test('rounds prints up to the next multiple of 25 (0 -> 25)', () => {
@@ -100,22 +98,32 @@ test('builds the plan: valid rows, missing SKUs and skipped rows', () => {
     assert.deepStrictEqual(plan.skipped.map(item => item.row), [5, 6, 7]);
 });
 
-test('splits pinset pages into 150-page parts with Python names', () => {
-    assert.deepStrictEqual(h.stockRefillSplitPlan(0, 150), []);
-    assert.deepStrictEqual(h.stockRefillSplitPlan(150, 150), [{ name: 'pinset-1set part1.pdf', start: 0, end: 150 }]);
-    assert.deepStrictEqual(h.stockRefillSplitPlan(151, 150).map(part => [part.name, part.start, part.end]), [
-        ['pinset-1set part1.pdf', 0, 150],
-        ['pinset-1set part2.pdf', 150, 151]
-    ]);
-    assert.strictEqual(h.stockRefillSplitPlan(451, 150).length, 4);
-    assert.strictEqual(h.stockRefillTotalPinsetName(451), 'totalpinset=451.xyz');
-});
+test('composes ZIP entries with the merged PDF first, then renamed sets', () => {
+    const merged = new Uint8Array([1, 2, 3]);
+    const entries = h.stockRefillComposeZipEntries(
+        'SKU_PDFs_2026-12-03.pdf',
+        merged,
+        [
+            { fileId: 'a', outName: 'jb-hr40 50 sets.pdf' },
+            { fileId: 'b', outName: 'jb-bd96 25 sets.pdf' },
+            { fileId: 'c', outName: 'jb-hr40 50 sets.pdf' },
+            { fileId: 'missing', outName: 'jb-missing 25 sets.pdf' }
+        ],
+        new Map([
+            ['a', new Uint8Array([10])],
+            ['b', new Uint8Array([11])],
+            ['c', new Uint8Array([12])]
+        ])
+    );
 
-test('pinset merge order is by file name and skips merged_document.pdf', () => {
-    const sorted = h.stockRefillSortPinsetFiles([
-        { name: 'b.pdf' }, { name: 'merged_document.pdf' }, { name: 'A.pdf' }, { name: 'notes.txt' }, { name: 'c.PDF' }
+    assert.deepStrictEqual(entries.map(entry => entry.name), [
+        'SKU_PDFs_2026-12-03.pdf',
+        'jb-hr40 50 sets.pdf',
+        'jb-bd96 25 sets.pdf'
     ]);
-    assert.deepStrictEqual(sorted.map(file => file.name), ['A.pdf', 'b.pdf', 'c.PDF']);
+    assert.strictEqual(entries[0].data, merged);
+    assert.deepStrictEqual([...entries[1].data], [10]);
+    assert.deepStrictEqual([...entries[2].data], [11]);
 });
 
 test('ZIP name is stock-refill_YYYY-MM-DD.zip', () => {

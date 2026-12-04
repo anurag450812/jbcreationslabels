@@ -39,9 +39,6 @@
                 <button class="tab-btn" data-tab="sku-drive-automation" onclick="switchTab('sku-drive-automation')">
                     🌐 SKU to PDF (Drive)
                 </button>
-                <button class="tab-btn" data-tab="stock-refill" onclick="switchTab('stock-refill')">
-                    🗂️ Stock Refill ZIP
-                </button>
                 <button class="tab-btn" data-tab="return-extractor" onclick="switchTab('return-extractor')">
                     📤 Return Extractor
                 </button>
@@ -764,6 +761,7 @@
                                     <div class="sku-drive-meta" id="skuDriveMeta"></div>
                                     <span class="sku-drive-cache-badge" id="skuDriveCacheBadge" title="PDFs preloaded for instant merged download" hidden></span>
                                     <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveFullscreenBtn" hidden>Full Screen</button>
+                                    <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveStockRefillBtn" title="Merged PDF of visible files + STOCK ANALYSIS refill PDFs in one ZIP">Stock Refill ZIP</button>
                                     <button type="button" class="sku-drive-btn sku-drive-btn-primary" id="skuDriveDownloadMergedBtn">Download Merged PDF</button>
                                 </div>
                             </div>
@@ -819,23 +817,6 @@
                 </div>
             </div>
             <!-- END SKU DRIVE AUTOMATION TAB CONTENT -->
-
-            <!-- STOCK REFILL ZIP TAB CONTENT -->
-            <div id="stock-refill-tab-content" class="tab-content">
-                <div class="stock-refill-panel">
-                    <div class="stock-refill-row">
-                        <button type="button" class="stock-refill-btn stock-refill-btn-primary" id="stockRefillBuildBtn">Build Stock Refill ZIP</button>
-                        <label class="stock-refill-pinset" id="stockRefillPinsetArea" title="Optional: PDFs to merge into pinset parts (150 pages each)">
-                            <input type="file" id="stockRefillPinsetInput" accept=".pdf,application/pdf" multiple>
-                            <span id="stockRefillPinsetLabel">+ Pinset PDFs (optional)</span>
-                        </label>
-                        <button type="button" class="stock-refill-btn stock-refill-btn-quiet" id="stockRefillPinsetClearBtn" hidden>Clear</button>
-                    </div>
-                    <div class="stock-refill-status" id="stockRefillStatus" role="status" hidden></div>
-                    <div class="stock-refill-summary" id="stockRefillSummary" hidden></div>
-                </div>
-            </div>
-            <!-- END STOCK REFILL ZIP TAB CONTENT -->
 
             <!-- RETURN EXTRACTOR TAB CONTENT -->
             <div id="return-extractor-tab-content" class="tab-content">
