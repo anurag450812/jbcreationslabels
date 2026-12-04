@@ -272,6 +272,11 @@ async function loadCriteriaFromGoogleSheets() {
     return null;
 }
 
+const LEGACY_GOOGLE_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbzg9p0y97cBGrd0DuD5SShk5f6AL7gClq7xRvM05gCc0oDYzTKuYD2mfKC6Jop5EBCm/exec';
+const DEFAULT_GOOGLE_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbxX59bEwN1kRh_HKpks3m3fyYX06FwSKgIm8J42pRpgLeAnGKWJ4wGF8XS8sTdVg12t/exec';
+function migrateGoogleWebAppUrl(url) { return String(url || '').trim() === LEGACY_GOOGLE_WEB_APP_URL ? DEFAULT_GOOGLE_WEB_APP_URL : url; }
+(function migrateStoredGoogleWebAppUrl() { try { const stored = localStorage.getItem('googleWebAppUrl'); if (stored && stored.trim() === LEGACY_GOOGLE_WEB_APP_URL) localStorage.setItem('googleWebAppUrl', DEFAULT_GOOGLE_WEB_APP_URL); } catch (e) {} })();
+
 // Google Sheets Configuration
 let GOOGLE_SHEETS_CONFIG = {
     spreadsheetId: localStorage.getItem('googleSheetsId') || '',
@@ -279,7 +284,7 @@ let GOOGLE_SHEETS_CONFIG = {
     apiKey: localStorage.getItem('googleApiKey') || '',
     // For write access, we'll use Google Apps Script Web App
     // Defaults to the live Apps Script web app so fresh browsers/origins work; a URL saved in Settings overrides it
-    webAppUrl: localStorage.getItem('googleWebAppUrl') || 'https://script.google.com/macros/s/AKfycbzg9p0y97cBGrd0DuD5SShk5f6AL7gClq7xRvM05gCc0oDYzTKuYD2mfKC6Jop5EBCm/exec'
+    webAppUrl: localStorage.getItem('googleWebAppUrl') || DEFAULT_GOOGLE_WEB_APP_URL
 };
 
 // Global variables
@@ -1492,8 +1497,9 @@ async function loadAppConfigFromCloud() {
                     localStorage.setItem('googleApiKey', data.config.apiKey);
                 }
                 if (data.config.webAppUrl) {
-                    GOOGLE_SHEETS_CONFIG.webAppUrl = data.config.webAppUrl;
-                    localStorage.setItem('googleWebAppUrl', data.config.webAppUrl);
+                    const migratedWebAppUrl = migrateGoogleWebAppUrl(data.config.webAppUrl);
+                    GOOGLE_SHEETS_CONFIG.webAppUrl = migratedWebAppUrl;
+                    localStorage.setItem('googleWebAppUrl', migratedWebAppUrl);
                 }
                 
                 // Update status display
