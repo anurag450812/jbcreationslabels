@@ -5,7 +5,7 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "npm run test:stock-match && npm run test:sku-drive && npm run test:stock-refill && npm run test:auth-gate && node test/sku-search.test.js",
+    "test": "npm run test:stock-match && npm run test:sku-drive && npm run test:stock-refill && npm run test:auth-gate && node test/sku-search.test.js && node test/sku-drive-cache.test.js",
     "test:stock-match": "node test/stock-sku-match.test.js",
     "test:sku-drive": "node test/sku-drive-parser.test.js",
     "test:stock-refill": "node test/stock-refill.test.js",

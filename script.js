@@ -9984,7 +9984,7 @@ const SKU_DRIVE_MIN_SCALE = 0.4;
 const SKU_DRIVE_MAX_GRID_SCALE = 1.6;
 const SKU_DRIVE_MAX_NAME_SCALE = 3;
 const SKU_DRIVE_UNDO_LIMIT = 30;
-const SKU_DRIVE_FETCH_CONCURRENCY = 8;
+const SKU_DRIVE_FETCH_CONCURRENCY = 12;
 const SKU_DRIVE_MIN_OVERLAY_SCALE = 1;
 const SKU_DRIVE_MAX_OVERLAY_SCALE = 4;
 const SKU_DRIVE_SCALE_STEP = 0.1;
@@ -12191,6 +12191,7 @@ function skuDriveRestoreWorkspace() {
             }))
             : [];
         skuDriveState.drivePdfs = Array.isArray(data.drivePdfs) ? data.drivePdfs : [];
+        skuDriveRememberFileSizes(skuDriveState.drivePdfs);
         skuDriveState.parsedSkus = { meesho: [], flipkart: [], amazon: [], all: [] };
         skuDriveState.platformCounts = data.platformCounts && typeof data.platformCounts === 'object'
             ? {
@@ -12639,6 +12640,8 @@ async function runSkuDriveProcess(fromSheet) {
             renderSkuDriveCounts();
         }
 
+        const listingPromise = skuDriveRefreshListing();
+        listingPromise.catch(() => {});
         skuDriveSetStatus('Updating sheet...');
         const sheetResult = await postToSheets({
             action: 'writeOrdersAndGetStockAnalysis',
@@ -12651,7 +12654,7 @@ async function runSkuDriveProcess(fromSheet) {
         skuDriveState.nonStockSkus = sheetResult.nonStockSkus || [];
 
         skuDriveSetStatus('Listing Drive PDFs...');
-        const listResult = await postToSheets({
+        const listResult = skuDriveState.driveFolderId === SKU_DRIVE_TEST_FOLDER_ID ? await listingPromise : await postToSheets({
             action: 'listDriveTestPdfs',
             folderId: skuDriveState.driveFolderId
         });
@@ -12659,6 +12662,7 @@ async function runSkuDriveProcess(fromSheet) {
             throw new Error((listResult && listResult.message) || 'Could not list Drive PDFs');
         }
         skuDriveState.drivePdfs = listResult.files || [];
+        skuDriveRememberFileSizes(skuDriveState.drivePdfs);
 
         matchSkuDrivePdfs();
         renderSkuDriveMissingSkus();
@@ -12767,6 +12771,208 @@ function renderSkuDriveMissingSkus() {
     skuDriveMissingSkus.hidden = false;
 }
 
+const SKU_DRIVE_IDB_NAME = 'skuDriveCache';
+const SKU_DRIVE_IDB_VERSION = 1;
+const SKU_DRIVE_PDF_CACHE_MAX_BYTES = 1500 * 1024 * 1024;
+const SKU_DRIVE_LIST_FRESH_MS = 30 * 60 * 1000;
+const skuDriveFileSizeById = new Map();
+let skuDriveIdbPromise = null;
+let skuDriveListingCache = null; // { files, savedAt }
+let skuDriveListingInflight = null;
+let skuDrivePdfCacheWritesSincePrune = 0;
+
+function skuDrivePdfCacheEntryUsable(entry, expectedSize) {
+    return !!(entry && entry.bytes && entry.bytes.byteLength > 0 && (expectedSize == null || !entry.size || Number(entry.size) === Number(expectedSize)));
+}
+
+function skuDrivePickCacheEvictions(entries, maxBytes) {
+    const list = Array.isArray(entries) ? entries : [];
+    let total = 0;
+    list.forEach(entry => {
+        total += Number(entry && entry.size) || 0;
+    });
+    if (total <= maxBytes) return [];
+    const keys = [];
+    const sorted = list.slice().sort((a, b) => (Number(a && a.usedAt) || 0) - (Number(b && b.usedAt) || 0));
+    for (let index = 0; index < sorted.length; index += 1) {
+        if (total <= maxBytes) break;
+        const entry = sorted[index];
+        total -= Number(entry && entry.size) || 0;
+        keys.push(entry && entry.key);
+    }
+    return keys;
+}
+
+function skuDriveListingIsFresh(savedAt, now, maxAgeMs) {
+    return Number.isFinite(savedAt) && now - savedAt >= 0 && now - savedAt < maxAgeMs;
+}
+
+function skuDriveIdbOpen() {
+    if (skuDriveIdbPromise) return skuDriveIdbPromise;
+    skuDriveIdbPromise = new Promise(resolve => {
+        try {
+            if (!window.indexedDB) {
+                resolve(null);
+                return;
+            }
+            const request = indexedDB.open(SKU_DRIVE_IDB_NAME, SKU_DRIVE_IDB_VERSION);
+            request.onupgradeneeded = () => {
+                try {
+                    const db = request.result;
+                    if (!db.objectStoreNames.contains('pdfs')) db.createObjectStore('pdfs', { keyPath: 'fileId' });
+                    if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+                } catch (error) {
+                    resolve(null);
+                }
+            };
+            request.onsuccess = () => resolve(request.result || null);
+            request.onerror = () => resolve(null);
+            request.onblocked = () => resolve(null);
+        } catch (error) {
+            resolve(null);
+        }
+    });
+    return skuDriveIdbPromise;
+}
+
+function skuDriveIdbRequest(storeName, mode, fn) {
+    return skuDriveIdbOpen().then(db => new Promise(resolve => {
+        try {
+            if (!db) {
+                resolve(null);
+                return;
+            }
+            const tx = db.transaction(storeName, mode);
+            const req = fn(tx.objectStore(storeName));
+            if (req === undefined) {
+                tx.oncomplete = () => resolve(null);
+                tx.onerror = () => resolve(null);
+                tx.onabort = () => resolve(null);
+                return;
+            }
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(null);
+        } catch (error) {
+            resolve(null);
+        }
+    })).catch(() => null);
+}
+
+async function skuDriveIdbGetPdf(fileId) {
+    try {
+        const entry = await skuDriveIdbRequest('pdfs', 'readonly', s => s.get(fileId));
+        if (!skuDrivePdfCacheEntryUsable(entry, skuDriveFileSizeById.get(fileId))) return null;
+        const updated = Object.assign({}, entry, { usedAt: Date.now() });
+        skuDriveIdbRequest('pdfs', 'readwrite', s => s.put(updated));
+        return new Uint8Array(entry.bytes);
+    } catch (error) {
+        return null;
+    }
+}
+
+async function skuDriveIdbPutPdf(fileId, bytes) {
+    try {
+        const copy = bytes.slice().buffer;
+        const now = Date.now();
+        await skuDriveIdbRequest('pdfs', 'readwrite', s => s.put({
+            fileId,
+            size: skuDriveFileSizeById.get(fileId) || bytes.byteLength,
+            byteLength: bytes.byteLength,
+            bytes: copy,
+            savedAt: now,
+            usedAt: now
+        }));
+        skuDrivePdfCacheWritesSincePrune += 1;
+        if (skuDrivePdfCacheWritesSincePrune >= 10) {
+            skuDrivePdfCacheWritesSincePrune = 0;
+            skuDriveIdbPrune();
+        }
+    } catch (error) {
+    }
+}
+
+async function skuDriveIdbPrune() {
+    try {
+        const db = await skuDriveIdbOpen();
+        if (!db) return;
+        const list = await new Promise(resolve => {
+            const collected = [];
+            try {
+                const tx = db.transaction('pdfs', 'readonly');
+                const request = tx.objectStore('pdfs').openCursor();
+                request.onsuccess = () => {
+                    const cursor = request.result;
+                    if (!cursor) {
+                        resolve(collected);
+                        return;
+                    }
+                    const entry = cursor.value || {};
+                    collected.push({ key: entry.fileId, size: entry.byteLength, usedAt: entry.usedAt });
+                    cursor.continue();
+                };
+                request.onerror = () => resolve(collected);
+                tx.onerror = () => resolve(collected);
+                tx.onabort = () => resolve(collected);
+            } catch (error) {
+                resolve(collected);
+            }
+        });
+        const keys = skuDrivePickCacheEvictions(list, SKU_DRIVE_PDF_CACHE_MAX_BYTES);
+        for (let index = 0; index < keys.length; index += 1) {
+            await skuDriveIdbRequest('pdfs', 'readwrite', s => s.delete(keys[index]));
+        }
+    } catch (error) {
+    }
+}
+
+function skuDriveRememberFileSizes(files) {
+    (files || []).forEach(file => {
+        if (!file || !file.id) return;
+        skuDriveFileSizeById.set(file.id, Number(file.size) || 0);
+    });
+}
+
+async function skuDriveLoadCachedListing() {
+    if (skuDriveListingCache) return skuDriveListingCache;
+    try {
+        const entry = await skuDriveIdbRequest('meta', 'readonly', s => s.get('driveList:' + SKU_DRIVE_TEST_FOLDER_ID));
+        if (entry && Array.isArray(entry.files)) {
+            skuDriveListingCache = { files: entry.files, savedAt: entry.savedAt };
+            skuDriveRememberFileSizes(entry.files);
+        }
+    } catch (error) {
+    }
+    return skuDriveListingCache;
+}
+
+function skuDriveRefreshListing() {
+    if (skuDriveListingInflight) return skuDriveListingInflight;
+    skuDriveListingInflight = (async () => {
+        const r = await postToSheets({ action: 'listDriveTestPdfs', folderId: SKU_DRIVE_TEST_FOLDER_ID });
+        if (!r || !r.success) throw new Error((r && r.message) || 'Could not list Drive PDFs');
+        const files = r.files || [];
+        skuDriveListingCache = { files, savedAt: Date.now() };
+        skuDriveRememberFileSizes(files);
+        skuDriveIdbRequest('meta', 'readwrite', s => s.put({ key: 'driveList:' + SKU_DRIVE_TEST_FOLDER_ID, files, savedAt: skuDriveListingCache.savedAt }));
+        return r;
+    })().finally(() => {
+        skuDriveListingInflight = null;
+    });
+    return skuDriveListingInflight;
+}
+
+async function skuDriveGetListingFiles(options = {}) {
+    if (options.forceRefresh) return (await skuDriveRefreshListing()).files || [];
+    const cached = await skuDriveLoadCachedListing();
+    if (cached && cached.files.length) {
+        if (!skuDriveListingIsFresh(cached.savedAt, Date.now(), SKU_DRIVE_LIST_FRESH_MS)) {
+            skuDriveRefreshListing().catch(() => {});
+        }
+        return cached.files;
+    }
+    return (await skuDriveRefreshListing()).files || [];
+}
+
 function skuDriveFetchPdfBytes(fileId) {
     if (skuDriveState.pdfBytesCache.has(fileId)) {
         return Promise.resolve(skuDriveState.pdfBytesCache.get(fileId));
@@ -12777,6 +12983,11 @@ function skuDriveFetchPdfBytes(fileId) {
     }
 
     const request = (async () => {
+        const cached = await skuDriveIdbGetPdf(fileId);
+        if (cached) {
+            skuDriveState.pdfBytesCache.set(fileId, cached);
+            return cached;
+        }
         const result = await postToSheets({ action: 'getDrivePdfBase64', fileId });
         if (!result || result.success === false) {
             throw new Error((result && result.message) || 'PDF fetch failed');
@@ -12787,6 +12998,7 @@ function skuDriveFetchPdfBytes(fileId) {
         const bytes = new Uint8Array(binary.length);
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
         skuDriveState.pdfBytesCache.set(fileId, bytes);
+        skuDriveIdbPutPdf(fileId, bytes);
         return bytes;
     })();
 
@@ -13250,7 +13462,7 @@ async function runSkuDriveStockRefillZip() {
         try {
             [sheetResult, listResult] = await Promise.all([
                 postToSheets({ action: 'getStockAnalysisPrints' }),
-                postToSheets({ action: 'listDriveTestPdfs', folderId: SKU_DRIVE_TEST_FOLDER_ID })
+                skuDriveGetListingFiles().then(files => ({ success: true, files }))
             ]);
         } catch (error) {
             console.error('Could not read STOCK ANALYSIS:', error);
@@ -13267,7 +13479,15 @@ async function runSkuDriveStockRefillZip() {
         if (needsAppsScriptUpdate) {
             entries = stockRefillComposeZipEntries(pinset.parts, pinset.totalPages, [], new Map());
         } else {
-            const plan = stockRefillBuildPlan(rows, (listResult && listResult.files) || []);
+            let plan = stockRefillBuildPlan(rows, (listResult && listResult.files) || []);
+            if (plan.missing.length > 0) {
+                try {
+                    const fresh = await skuDriveGetListingFiles({ forceRefresh: true });
+                    plan = stockRefillBuildPlan(rows, fresh);
+                } catch (error) {
+                    console.error('Drive list refresh failed:', error);
+                }
+            }
             missing = plan.missing;
             const fetched = await stockRefillFetchPdfs(plan.items.map(item => item.fileId), (done, total) => {
                 if (total > 0) skuDriveSetActionStatus(`Fetching SKU PDFs ${done}/${total}...`);
@@ -13365,15 +13585,25 @@ function skuSearchShowToast(text, isError, sticky) {
 }
 
 async function skuSearchListFiles(forceRefresh) {
-    if (!forceRefresh && skuSearchFiles) return skuSearchFiles;
-    if (!forceRefresh && Array.isArray(skuDriveState.drivePdfs) && skuDriveState.drivePdfs.length) {
-        return skuDriveState.drivePdfs;
-    }
-    const r = await postToSheets({ action: 'listDriveTestPdfs', folderId: SKU_DRIVE_TEST_FOLDER_ID });
-    if (!r || !r.success) throw new Error((r && r.message) || 'Could not list Drive PDFs');
-    skuSearchFiles = r.files || [];
-    return skuSearchFiles;
+    if (!forceRefresh && Array.isArray(skuDriveState.drivePdfs) && skuDriveState.drivePdfs.length && !skuDriveListingCache) return skuDriveState.drivePdfs;
+    const files = await skuDriveGetListingFiles({ forceRefresh: !!forceRefresh });
+    skuSearchFiles = files;
+    return files;
 }
+
+let skuSearchPrefetchTimer = null;
+if (skuSearchInput) skuSearchInput.addEventListener('input', () => {
+    clearTimeout(skuSearchPrefetchTimer);
+    skuSearchPrefetchTimer = setTimeout(async () => {
+        try {
+            const raw = skuSearchInput.value.trim();
+            if (!raw) return;
+            const cached = skuDriveListingCache ? skuDriveListingCache.files : (skuDriveState.drivePdfs || []);
+            const m = skuSearchFindMatches(raw, cached);
+            if (m.length) skuDriveFetchPdfBytes(m[0].id).catch(() => {});
+        } catch (e) {}
+    }, 250);
+});
 
 async function runSkuSearchDownload() {
     if (skuSearchBusy) return;
@@ -13411,3 +13641,13 @@ if (skuSearchInput) skuSearchInput.addEventListener('keydown', event => {
         runSkuSearchDownload();
     }
 });
+
+(function skuDriveWarmDriveCache() {
+    const start = () => {
+        skuDriveLoadCachedListing().then(cached => {
+            if (!cached || !skuDriveListingIsFresh(cached.savedAt, Date.now(), SKU_DRIVE_LIST_FRESH_MS)) skuDriveRefreshListing().catch(() => {});
+        }).catch(() => {});
+    };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(start, { timeout: 2000 });
+    else setTimeout(start, 500);
+})();
