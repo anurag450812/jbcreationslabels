@@ -13306,3 +13306,108 @@ async function runSkuDriveStockRefillZip() {
 }
 
 if (skuDriveStockRefillBtn) skuDriveStockRefillBtn.addEventListener('click', runSkuDriveStockRefillZip);
+
+function skuSearchNormalize(value) {
+    let s = String(value == null ? '' : value).trim().toLowerCase();
+    s = s.replace(/\.pdf$/, '');
+    s = s.trim();
+    while (/^(jb|x|q)-/.test(s)) {
+        s = s.replace(/^(jb|x|q)-/, '');
+    }
+    return s;
+}
+
+function skuSearchFindMatches(input, files) {
+    const key = skuSearchNormalize(input);
+    if (!key) return [];
+    const matches = (files || []).filter(file => file && file.name && skuSearchNormalize(file.name) === key);
+    const raw = String(input == null ? '' : input).trim().toLowerCase();
+    const exact = raw.endsWith('.pdf') ? raw : `${raw}.pdf`;
+    const rank = file => {
+        const name = String(file.name).toLowerCase();
+        if (name === exact) return 0;
+        if (name.startsWith('jb-')) return 1;
+        return 2;
+    };
+    return matches.slice().sort((a, b) => {
+        const rankA = rank(a);
+        const rankB = rank(b);
+        if (rankA !== rankB) return rankA - rankB;
+        return String(a.name).toLowerCase().localeCompare(String(b.name).toLowerCase());
+    });
+}
+
+const skuSearchInput = document.getElementById('skuDriveSkuSearchInput');
+const skuSearchToast = document.getElementById('skuDriveSkuSearchToast');
+let skuSearchFiles = null;
+let skuSearchToastTimer = null;
+let skuSearchBusy = false;
+
+function skuSearchShowToast(text, isError, sticky) {
+    if (!skuSearchToast) return;
+    skuSearchToast.textContent = text;
+    skuSearchToast.hidden = false;
+    skuSearchToast.classList.toggle('is-error', !!isError);
+    skuSearchToast.classList.remove('is-fading');
+    if (skuSearchToastTimer) {
+        clearTimeout(skuSearchToastTimer);
+        skuSearchToastTimer = null;
+    }
+    if (!sticky) {
+        skuSearchToastTimer = setTimeout(() => {
+            skuSearchToast.classList.add('is-fading');
+            skuSearchToastTimer = setTimeout(() => {
+                skuSearchToast.hidden = true;
+                skuSearchToastTimer = null;
+            }, 450);
+        }, 3500);
+    }
+}
+
+async function skuSearchListFiles(forceRefresh) {
+    if (!forceRefresh && skuSearchFiles) return skuSearchFiles;
+    if (!forceRefresh && Array.isArray(skuDriveState.drivePdfs) && skuDriveState.drivePdfs.length) {
+        return skuDriveState.drivePdfs;
+    }
+    const r = await postToSheets({ action: 'listDriveTestPdfs', folderId: SKU_DRIVE_TEST_FOLDER_ID });
+    if (!r || !r.success) throw new Error((r && r.message) || 'Could not list Drive PDFs');
+    skuSearchFiles = r.files || [];
+    return skuSearchFiles;
+}
+
+async function runSkuSearchDownload() {
+    if (skuSearchBusy) return;
+    if (!skuSearchInput) return;
+    const raw = skuSearchInput.value.trim();
+    if (!raw) return;
+    skuSearchBusy = true;
+    skuSearchShowToast('⏳ Searching…', false, true);
+    try {
+        let matches = skuSearchFindMatches(raw, await skuSearchListFiles(false));
+        if (!matches.length) matches = skuSearchFindMatches(raw, await skuSearchListFiles(true));
+        if (!matches.length) {
+            skuSearchShowToast(`❌ SKU not found: ${raw}`, true);
+            return;
+        }
+        const file = matches[0];
+        skuSearchShowToast(`⏳ Downloading ${file.name}…`, false, true);
+        const bytes = await skuDriveFetchPdfBytes(file.id);
+        skuDriveDownloadBlob(new Blob([bytes], { type: 'application/pdf' }), file.name);
+        skuSearchShowToast(`✅ Found & downloaded: ${file.name}` + (matches.length > 1 ? ` (${matches.length} matches)` : ''), false);
+        skuSearchInput.select();
+        if (typeof skuDriveUpdateCacheBadge === 'function') skuDriveUpdateCacheBadge();
+    } catch (error) {
+        console.error('SKU search failed:', error);
+        skuSearchShowToast(`❌ ${error.message || 'Download failed'}`, true);
+    } finally {
+        skuSearchBusy = false;
+    }
+}
+
+if (skuSearchInput) skuSearchInput.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        runSkuSearchDownload();
+    }
+});

@@ -4154,3 +4154,10 @@ body.sku-drive-resizing .sku-drive-drop-resize::after {
 
 /* Server-side device manager link (Netlify Edge gate) */
 .tab-btn.devices-link { margin-left: auto; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+
+.sku-drive-sku-search{position:relative;display:inline-flex;align-items:center}
+.sku-drive-sku-search-input{box-sizing:border-box;width:96px;height:34px;padding:4px 8px;font-size:0.82rem;border:1px solid var(--border-color, #cbd5e1);border-radius:6px;background:#fff}
+.sku-drive-sku-search-input:focus{outline:2px solid var(--primary-color, #2563eb);outline-offset:1px}
+.sku-drive-sku-search-toast{position:absolute;top:calc(100% + 4px);right:0;white-space:nowrap;font-size:0.78rem;padding:3px 8px;border-radius:6px;background:#0f172a;color:#fff;z-index:50;box-shadow:0 4px 12px rgba(15, 23, 42, 0.25);opacity:1;transition:opacity .4s}
+.sku-drive-sku-search-toast.is-error{background:#b91c1c}
+.sku-drive-sku-search-toast.is-fading{opacity:0}
