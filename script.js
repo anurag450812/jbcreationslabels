@@ -11481,10 +11481,14 @@ function skuDriveHandleDroppedMouseDown(event) {
     if (!skuDriveDroppedView || event.button !== 0) return;
 
     const target = event.target instanceof Element ? event.target : null;
-    if (!target || target.closest('input, button, a')) return;
+    if (!target) return;
 
     const list = skuDriveDroppedView.querySelector('.sku-drive-dropped-list');
-    if (!list || !list.contains(target)) return;
+    if (!list) return;
+
+    if (target.closest('input, button, a, select, label')) return;
+    if (target.closest('[class*="toolbar"]')) return;
+    if (target.closest('.sku-drive-dropped-item[draggable="true"]')) return;
 
     const additive = event.ctrlKey || event.metaKey || event.shiftKey;
     const baseSelection = new Set(additive ? skuDriveState.selectedDroppedKeys : []);
@@ -11507,6 +11511,13 @@ function skuDriveHandleDroppedMouseDown(event) {
         }
 
         moveEvent.preventDefault();
+
+        const viewRect = skuDriveDroppedView.getBoundingClientRect();
+        if (moveEvent.clientY < viewRect.top + 30) {
+            skuDriveDroppedView.scrollTop -= 18;
+        } else if (moveEvent.clientY > viewRect.bottom - 30) {
+            skuDriveDroppedView.scrollTop += 18;
+        }
 
         const left = Math.min(startX, moveEvent.clientX);
         const top = Math.min(startY, moveEvent.clientY);
@@ -11686,6 +11697,7 @@ function renderSkuDriveMoveZone() {
     const droppedCount = droppedCopies.length;
 
     skuDriveDroppedTitle.textContent = `Dropped folder (${droppedCount})`;
+    skuDriveApplyDroppedOpenLayout();
     skuDrivePruneDroppedSelection();
 
     if (skuDriveDeleteBtn) {
@@ -11974,6 +11986,19 @@ function skuDriveSetGroupingCollapsed(value) {
 function skuDriveApplyDropPanelWidth() {
     if (!skuDriveWorkspaceColumns) return;
     skuDriveWorkspaceColumns.style.setProperty('--drop-panel-width', `${skuDriveState.dropPanelWidth}px`);
+}
+
+function skuDriveApplyDroppedOpenLayout() {
+    if (!skuDriveWorkspaceColumns) return;
+    const open = !!skuDriveState.droppedViewOpen;
+    skuDriveWorkspaceColumns.classList.toggle('is-dropped-open', open);
+    if (open) {
+        const openWidth = Math.round(Math.max(
+            skuDriveState.dropPanelWidth,
+            skuDriveWorkspaceColumns.clientWidth * 0.6
+        ));
+        skuDriveWorkspaceColumns.style.setProperty('--drop-panel-open-width', `${openWidth}px`);
+    }
 }
 
 function skuDriveSetDropPanelWidth(value) {
@@ -13653,31 +13678,86 @@ function skuSearchFindMatches(input, files) {
 }
 
 const skuSearchInput = document.getElementById('skuDriveSkuSearchInput');
-const skuSearchToast = document.getElementById('skuDriveSkuSearchToast');
+const skuSearchNote = document.getElementById('skuDriveSkuSearchToast');
+const skuSearchLogList = document.getElementById('skuDriveSkuSearchLog');
+const SKU_SEARCH_LOG_KEY = 'skuDrive:skuSearchLog';
+const SKU_SEARCH_LOG_MAX = 10;
 let skuSearchFiles = null;
-let skuSearchToastTimer = null;
 let skuSearchBusy = false;
+let skuSearchLog = [];
 
-function skuSearchShowToast(text, isError, sticky) {
-    if (!skuSearchToast) return;
-    skuSearchToast.textContent = text;
-    skuSearchToast.hidden = false;
-    skuSearchToast.classList.toggle('is-error', !!isError);
-    skuSearchToast.classList.remove('is-fading');
-    if (skuSearchToastTimer) {
-        clearTimeout(skuSearchToastTimer);
-        skuSearchToastTimer = null;
-    }
-    if (!sticky) {
-        skuSearchToastTimer = setTimeout(() => {
-            skuSearchToast.classList.add('is-fading');
-            skuSearchToastTimer = setTimeout(() => {
-                skuSearchToast.hidden = true;
-                skuSearchToastTimer = null;
-            }, 450);
-        }, 3500);
+function skuSearchLogAdd(log, entry, max) {
+    const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : 10;
+    const list = Array.isArray(log) ? log : [];
+    if (!entry || typeof entry !== 'object') return list.slice(0, limit);
+    return [entry, ...list].slice(0, limit);
+}
+
+function skuSearchNoteText(state, value) {
+    const label = value == null ? '' : String(value);
+    if (state === 'searching') return 'Searching…';
+    if (state === 'found') return `Found & downloaded: ${label}`;
+    if (state === 'missing') return `File not found: ${label}`;
+    if (state === 'error') return `Error: ${label}`;
+    return '';
+}
+
+function skuSearchFormatTime(at) {
+    const date = new Date(Number(at) || Date.now());
+    const hours = String(date.getHours()).padStart(2, '0');
+    const minutes = String(date.getMinutes()).padStart(2, '0');
+    return `${hours}:${minutes}`;
+}
+
+function skuSearchLoadLog() {
+    try {
+        const stored = localStorage.getItem(SKU_SEARCH_LOG_KEY);
+        const parsed = stored ? JSON.parse(stored) : [];
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(entry => entry && typeof entry === 'object').slice(0, SKU_SEARCH_LOG_MAX);
+    } catch (error) {
+        return [];
     }
 }
+
+function skuSearchSaveLog() {
+    try {
+        localStorage.setItem(SKU_SEARCH_LOG_KEY, JSON.stringify(skuSearchLog));
+    } catch (error) {
+        return;
+    }
+}
+
+function skuSearchRenderLog() {
+    if (!skuSearchLogList) return;
+    skuSearchLogList.innerHTML = '';
+    skuSearchLog.forEach(entry => {
+        const item = document.createElement('li');
+        item.className = entry.ok ? 'is-found' : 'is-error';
+        const time = document.createElement('time');
+        time.textContent = skuSearchFormatTime(entry.at);
+        const text = document.createElement('span');
+        text.textContent = entry.text == null ? '' : String(entry.text);
+        item.append(time, text);
+        skuSearchLogList.appendChild(item);
+    });
+}
+
+function skuSearchPushLog(entry) {
+    skuSearchLog = skuSearchLogAdd(skuSearchLog, entry, SKU_SEARCH_LOG_MAX);
+    skuSearchSaveLog();
+    skuSearchRenderLog();
+}
+
+function skuSearchSetNote(state, value) {
+    if (!skuSearchNote) return;
+    skuSearchNote.textContent = skuSearchNoteText(state, value);
+    skuSearchNote.classList.toggle('is-found', state === 'found');
+    skuSearchNote.classList.toggle('is-error', state === 'missing' || state === 'error');
+}
+
+skuSearchLog = skuSearchLoadLog();
+skuSearchRenderLog();
 
 async function skuSearchListFiles(forceRefresh) {
     if (!forceRefresh && Array.isArray(skuDriveState.drivePdfs) && skuDriveState.drivePdfs.length && !skuDriveListingCache) return skuDriveState.drivePdfs;
@@ -13706,24 +13786,33 @@ async function runSkuSearchDownload() {
     const raw = skuSearchInput.value.trim();
     if (!raw) return;
     skuSearchBusy = true;
-    skuSearchShowToast('⏳ Searching…', false, true);
+    skuSearchSetNote('searching');
     try {
         let matches = skuSearchFindMatches(raw, await skuSearchListFiles(false));
-        if (!matches.length) matches = skuSearchFindMatches(raw, await skuSearchListFiles(true));
         if (!matches.length) {
-            skuSearchShowToast(`❌ SKU not found: ${raw}`, true);
+            try {
+                matches = skuSearchFindMatches(raw, await skuSearchListFiles(true));
+            } catch (refreshError) {
+                matches = [];
+            }
+        }
+        if (!matches.length) {
+            skuSearchSetNote('missing', raw);
+            skuSearchPushLog({ ok: false, text: `Not found: ${raw}`, at: Date.now() });
             return;
         }
         const file = matches[0];
-        skuSearchShowToast(`⏳ Downloading ${file.name}…`, false, true);
         const bytes = await skuDriveFetchPdfBytes(file.id);
         skuDriveDownloadBlob(new Blob([bytes], { type: 'application/pdf' }), file.name);
-        skuSearchShowToast(`✅ Found & downloaded: ${file.name}` + (matches.length > 1 ? ` (${matches.length} matches)` : ''), false);
+        skuSearchSetNote('found', file.name + (matches.length > 1 ? ` (${matches.length} matches)` : ''));
+        skuSearchPushLog({ ok: true, text: file.name, at: Date.now() });
         skuSearchInput.select();
         if (typeof skuDriveUpdateCacheBadge === 'function') skuDriveUpdateCacheBadge();
     } catch (error) {
         console.error('SKU search failed:', error);
-        skuSearchShowToast(`❌ ${error.message || 'Download failed'}`, true);
+        const message = error && error.message ? error.message : 'Download failed';
+        skuSearchSetNote('error', message);
+        skuSearchPushLog({ ok: false, text: `${raw}: ${message}`, at: Date.now() });
     } finally {
         skuSearchBusy = false;
     }
