@@ -13093,10 +13093,29 @@ function stockRefillZipName(date) {
 
 const STOCK_REFILL_FETCH_CONCURRENCY = 8;
 const STOCK_REFILL_JSZIP_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+const STOCK_REFILL_PINSET_MAX_PAGES = 150;
+const STOCK_REFILL_PINSET_BASE_NAME = 'pinset-1set';
 
 let stockRefillJsZipPromise = null;
 
-function stockRefillComposeZipEntries(mergedName, mergedBytes, items, bytesByFileId) {
+function stockRefillPinsetPartRanges(totalPages, maxPages) {
+    const step = maxPages == null ? 150 : maxPages;
+    const ranges = [];
+    for (let i = 0; i < totalPages; i += step) {
+        ranges.push({
+            name: `${'pinset-1set'} part${i / step + 1}.pdf`,
+            start: i,
+            end: Math.min(i + step, totalPages)
+        });
+    }
+    return ranges;
+}
+
+function stockRefillTotalPinsetName(totalPages) {
+    return `totalpinset=${totalPages}.xyz`;
+}
+
+function stockRefillComposeZipEntries(pinsetParts, totalPages, items, bytesByFileId) {
     const usedNames = new Set();
     const entries = [];
     const addEntry = (name, data) => {
@@ -13106,7 +13125,14 @@ function stockRefillComposeZipEntries(mergedName, mergedBytes, items, bytesByFil
         entries.push({ name: entryName, data });
     };
 
-    addEntry(mergedName, mergedBytes);
+    (pinsetParts || []).forEach(part => {
+        if (!part) return;
+        addEntry(part.name, part.data);
+    });
+
+    if (totalPages > 0) {
+        addEntry(stockRefillTotalPinsetName(totalPages), new Uint8Array([104, 101, 108, 108, 111]));
+    }
 
     const lookup = bytesByFileId instanceof Map
         ? bytesByFileId
@@ -13118,6 +13144,27 @@ function stockRefillComposeZipEntries(mergedName, mergedBytes, items, bytesByFil
     });
 
     return entries;
+}
+
+async function stockRefillSplitPinsetPdf(mergedBytes) {
+    const sourcePdf = await PDFLib.PDFDocument.load(mergedBytes);
+    const totalPages = sourcePdf.getPageCount();
+    const ranges = stockRefillPinsetPartRanges(totalPages, 150);
+    if (ranges.length === 1) {
+        return { totalPages, parts: [{ name: ranges[0].name, data: mergedBytes }] };
+    }
+
+    const parts = [];
+    for (const range of ranges) {
+        const partPdf = await PDFLib.PDFDocument.create();
+        const indices = [];
+        for (let index = range.start; index < range.end; index += 1) indices.push(index);
+        const copiedPages = await partPdf.copyPages(sourcePdf, indices);
+        copiedPages.forEach(page => partPdf.addPage(page));
+        const data = await partPdf.save();
+        parts.push({ name: range.name, data });
+    }
+    return { totalPages, parts };
 }
 
 function stockRefillLoadJsZip() {
@@ -13182,15 +13229,17 @@ async function runSkuDriveStockRefillZip() {
         return;
     }
 
-    const defaultTitle = 'Merged PDF of visible files + STOCK ANALYSIS refill PDFs in one ZIP';
+    const defaultTitle = 'pinset-1set parts of visible files + totalpinset + STOCK ANALYSIS refill PDFs in one ZIP';
     skuDriveSetActionsBusy(true);
     skuDriveSetActionStatus('Building merged PDF...');
 
     try {
-        const mergedName = `SKU_PDFs_${skuDriveDateStamp()}.pdf`;
         const mergedBytes = await buildSkuDriveMergedPdf((done, total) => {
             if (total > 0) skuDriveSetActionStatus(`Fetching PDFs ${done}/${total}...`);
         });
+
+        skuDriveSetActionStatus('Splitting pinset PDF...');
+        const pinset = await stockRefillSplitPinsetPdf(mergedBytes);
 
         const jsZipPromise = stockRefillLoadJsZip();
         jsZipPromise.catch(() => {});
@@ -13216,7 +13265,7 @@ async function runSkuDriveStockRefillZip() {
         let entries;
 
         if (needsAppsScriptUpdate) {
-            entries = stockRefillComposeZipEntries(mergedName, mergedBytes, [], new Map());
+            entries = stockRefillComposeZipEntries(pinset.parts, pinset.totalPages, [], new Map());
         } else {
             const plan = stockRefillBuildPlan(rows, (listResult && listResult.files) || []);
             missing = plan.missing;
@@ -13224,7 +13273,7 @@ async function runSkuDriveStockRefillZip() {
                 if (total > 0) skuDriveSetActionStatus(`Fetching SKU PDFs ${done}/${total}...`);
             });
             failures = fetched.failures;
-            entries = stockRefillComposeZipEntries(mergedName, mergedBytes, plan.items, fetched.results);
+            entries = stockRefillComposeZipEntries(pinset.parts, pinset.totalPages, plan.items, fetched.results);
         }
 
         skuDriveSetActionStatus('Creating ZIP...');
@@ -13236,8 +13285,8 @@ async function runSkuDriveStockRefillZip() {
         stockRefillDownloadBlob(blob, zipName);
         skuDriveUpdateCacheBadge();
 
-        const setCount = Math.max(0, entries.length - 1);
-        const notes = [`ZIP: 1 merged + ${setCount} sets`];
+        const setCount = entries.length - pinset.parts.length - (pinset.totalPages > 0 ? 1 : 0);
+        const notes = [`ZIP: ${pinset.parts.length} pinset part(s), totalpinset=${pinset.totalPages} + ${setCount} sets`];
         if (missing.length > 0) notes.push(`${missing.length} missing`);
         if (failures.length > 0) notes.push(`${failures.length} failed`);
         if (needsAppsScriptUpdate) notes.push('stock analysis files need the Apps Script update');

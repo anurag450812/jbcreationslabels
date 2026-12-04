@@ -35,6 +35,8 @@ const h = loadFunctions([
     'stockRefillFindExactPdf',
     'stockRefillBuildPlan',
     'stockRefillZipName',
+    'stockRefillPinsetPartRanges',
+    'stockRefillTotalPinsetName',
     'stockRefillComposeZipEntries'
 ]);
 
@@ -98,11 +100,38 @@ test('builds the plan: valid rows, missing SKUs and skipped rows', () => {
     assert.deepStrictEqual(plan.skipped.map(item => item.row), [5, 6, 7]);
 });
 
-test('composes ZIP entries with the merged PDF first, then renamed sets', () => {
-    const merged = new Uint8Array([1, 2, 3]);
+test('splits pinset parts into max 150-page ranges', () => {
+    assert.deepStrictEqual(h.stockRefillPinsetPartRanges(42), [
+        { name: 'pinset-1set part1.pdf', start: 0, end: 42 }
+    ]);
+    assert.deepStrictEqual(h.stockRefillPinsetPartRanges(150), [
+        { name: 'pinset-1set part1.pdf', start: 0, end: 150 }
+    ]);
+
+    const ranges = h.stockRefillPinsetPartRanges(320);
+    assert.deepStrictEqual(ranges.map(range => range.name), [
+        'pinset-1set part1.pdf',
+        'pinset-1set part2.pdf',
+        'pinset-1set part3.pdf'
+    ]);
+    assert.deepStrictEqual(ranges.map(range => range.end - range.start), [150, 150, 20]);
+    assert.deepStrictEqual(ranges.map(range => range.start), [0, 150, 300]);
+
+    assert.deepStrictEqual(h.stockRefillPinsetPartRanges(0), []);
+});
+
+test('names the totalpinset marker file', () => {
+    assert.strictEqual(h.stockRefillTotalPinsetName(320), 'totalpinset=320.xyz');
+});
+
+test('composes ZIP entries with pinset parts, totalpinset, then renamed sets', () => {
+    const parts = [
+        { name: 'pinset-1set part1.pdf', data: new Uint8Array([1, 2, 3]) },
+        { name: 'pinset-1set part2.pdf', data: new Uint8Array([4, 5]) }
+    ];
     const entries = h.stockRefillComposeZipEntries(
-        'SKU_PDFs_2026-12-03.pdf',
-        merged,
+        parts,
+        42,
         [
             { fileId: 'a', outName: 'jb-hr40 50 sets.pdf' },
             { fileId: 'b', outName: 'jb-bd96 25 sets.pdf' },
@@ -117,13 +146,22 @@ test('composes ZIP entries with the merged PDF first, then renamed sets', () => 
     );
 
     assert.deepStrictEqual(entries.map(entry => entry.name), [
-        'SKU_PDFs_2026-12-03.pdf',
+        'pinset-1set part1.pdf',
+        'pinset-1set part2.pdf',
+        'totalpinset=42.xyz',
         'jb-hr40 50 sets.pdf',
         'jb-bd96 25 sets.pdf'
     ]);
-    assert.strictEqual(entries[0].data, merged);
-    assert.deepStrictEqual([...entries[1].data], [10]);
-    assert.deepStrictEqual([...entries[2].data], [11]);
+    assert.strictEqual(entries[0].data, parts[0].data);
+    assert.strictEqual(entries[1].data, parts[1].data);
+    assert.deepStrictEqual([...entries[2].data], [104, 101, 108, 108, 111]);
+    assert.deepStrictEqual([...entries[3].data], [10]);
+    assert.deepStrictEqual([...entries[4].data], [11]);
+});
+
+test('compose with totalPages 0 has no totalpinset entry', () => {
+    const entries = h.stockRefillComposeZipEntries([], 0, [], new Map());
+    assert.deepStrictEqual(entries, []);
 });
 
 test('ZIP name is stock-refill_YYYY-MM-DD.zip', () => {
