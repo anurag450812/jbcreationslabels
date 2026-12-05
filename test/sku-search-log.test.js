@@ -75,6 +75,7 @@ test('ignores null entries', () => {
 test('builds note text for each state', () => {
     assert.strictEqual(h.skuSearchNoteText('searching', 'zz99'), 'Searching…');
     assert.strictEqual(h.skuSearchNoteText('found', 'jb-zz99.pdf'), 'Found & downloaded: jb-zz99.pdf');
+    assert.strictEqual(h.skuSearchNoteText('added', 'jb-ch-rk77.pdf'), 'Added: jb-ch-rk77.pdf');
     assert.strictEqual(h.skuSearchNoteText('missing', 'zz99'), 'File not found: zz99');
     assert.strictEqual(h.skuSearchNoteText('error', 'boom'), 'Error: boom');
     assert.strictEqual(h.skuSearchNoteText('unknown', 'zz99'), '');

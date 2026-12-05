@@ -29,7 +29,8 @@ function loadFunctions(names) {
 
 const h = loadFunctions([
     'skuSearchNormalize',
-    'skuSearchFindMatches'
+    'skuSearchFindMatches',
+    'skuSearchBuildAddedCopy'
 ]);
 
 test('normalizes SKUs by stripping .pdf and seller account prefixes', () => {
@@ -81,6 +82,47 @@ test('does not mutate the input array', () => {
     const original = files.slice();
     h.skuSearchFindMatches('ch-rk77', files);
     assert.deepStrictEqual(files, original);
+});
+
+test('builds a first added copy from a file name', () => {
+    const existing = [];
+    const result = h.skuSearchBuildAddedCopy({ id: 'f1', name: 'jb-ch-rk77.pdf' }, existing, 4);
+    assert.strictEqual(result.copyCounter, 5);
+    assert.deepStrictEqual(result.copy, {
+        sku: 'jb-ch-rk77',
+        copyIndex: 1,
+        fileId: 'f1',
+        fileName: 'jb-ch-rk77.pdf',
+        thumbnailUrl: null,
+        key: 'copy-5-f1-1'
+    });
+    assert.deepStrictEqual(existing, []);
+});
+
+test('increments copyIndex and reuses sku for same fileId', () => {
+    const existing = [
+        { sku: 'custom-sku', fileId: 'f1', fileName: 'jb-ch-rk77.pdf', copyIndex: 1, key: 'copy-1-f1-1' },
+        { sku: 'other', fileId: 'f2', fileName: 'jb-zz99.pdf', copyIndex: 1, key: 'copy-2-f2-1' }
+    ];
+    const snapshot = JSON.parse(JSON.stringify(existing));
+    const result = h.skuSearchBuildAddedCopy({ id: 'f1', name: 'jb-ch-rk77.pdf' }, existing, 9);
+    assert.strictEqual(result.copyCounter, 10);
+    assert.strictEqual(result.copy.sku, 'custom-sku');
+    assert.strictEqual(result.copy.copyIndex, 2);
+    assert.strictEqual(result.copy.fileId, 'f1');
+    assert.strictEqual(result.copy.key, 'copy-10-f1-2');
+    assert.deepStrictEqual(existing, snapshot);
+});
+
+test('starts at copyIndex 1 for a different fileId', () => {
+    const existing = [
+        { sku: 'custom-sku', fileId: 'f1', fileName: 'jb-ch-rk77.pdf', copyIndex: 2, key: 'copy-2-f1-2' }
+    ];
+    const result = h.skuSearchBuildAddedCopy({ id: 'f2', name: 'x-bd10.pdf' }, existing, 2);
+    assert.strictEqual(result.copyCounter, 3);
+    assert.strictEqual(result.copy.sku, 'x-bd10');
+    assert.strictEqual(result.copy.copyIndex, 1);
+    assert.strictEqual(result.copy.key, 'copy-3-f2-1');
 });
 
 console.log(`\n${passed} tests passed\n`);

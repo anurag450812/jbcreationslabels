@@ -722,7 +722,15 @@
 
                     <div class="sku-drive-run-row">
                         <button type="button" class="sku-drive-btn sku-drive-btn-primary" id="skuDriveProcessBtn" disabled>Process Orders &amp; Load PDFs</button>
-                        <div class="sku-drive-sku-search"><input type="text" id="skuDriveSkuSearchInput" class="sku-drive-sku-search-input" placeholder="SKU… (Enter to download)" autocomplete="off" spellcheck="false" aria-label="Find SKU PDF and download"><div class="sku-drive-sku-search-note" id="skuDriveSkuSearchToast" role="status" aria-live="polite"></div><ol class="sku-drive-sku-search-log" id="skuDriveSkuSearchLog" aria-label="SKU download log"></ol></div>
+                        <div class="sku-drive-sku-search">
+                            <div class="sku-drive-sku-search-row">
+                                <input type="text" id="skuDriveSkuSearchInput" class="sku-drive-sku-search-input" placeholder="SKU… (Enter to add to view)" autocomplete="off" spellcheck="false" aria-label="Find SKU PDF and add to view">
+                                <button type="button" class="sku-drive-btn sku-drive-btn-quiet sku-drive-sku-search-btn" id="skuDriveSkuSearchDownloadBtn" title="Download PDF">Download</button>
+                                <button type="button" class="sku-drive-btn sku-drive-btn-quiet sku-drive-sku-search-btn" id="skuDriveSkuSearchAddBtn" title="Add to view">Add</button>
+                            </div>
+                            <div class="sku-drive-sku-search-note" id="skuDriveSkuSearchToast" role="status" aria-live="polite"></div>
+                            <ol class="sku-drive-sku-search-log" id="skuDriveSkuSearchLog" aria-label="SKU download log"></ol>
+                        </div>
                     </div>
                     <div class="sku-drive-status" id="skuDriveStatus" role="status" hidden></div>
 

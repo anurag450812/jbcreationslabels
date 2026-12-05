@@ -13680,6 +13680,8 @@ function skuSearchFindMatches(input, files) {
 const skuSearchInput = document.getElementById('skuDriveSkuSearchInput');
 const skuSearchNote = document.getElementById('skuDriveSkuSearchToast');
 const skuSearchLogList = document.getElementById('skuDriveSkuSearchLog');
+const skuSearchDownloadBtn = document.getElementById('skuDriveSkuSearchDownloadBtn');
+const skuSearchAddBtn = document.getElementById('skuDriveSkuSearchAddBtn');
 const SKU_SEARCH_LOG_KEY = 'skuDrive:skuSearchLog';
 const SKU_SEARCH_LOG_MAX = 3;
 let skuSearchFiles = null;
@@ -13693,10 +13695,40 @@ function skuSearchLogAdd(log, entry, max) {
     return [entry, ...list].slice(0, limit);
 }
 
+function skuSearchBuildAddedCopy(file, existingCopies, copyCounter) {
+    const safeFile = file && typeof file === 'object' ? file : {};
+    const fileId = safeFile.id == null ? '' : String(safeFile.id);
+    const fileName = safeFile.name == null ? '' : String(safeFile.name);
+    const copies = Array.isArray(existingCopies) ? existingCopies : [];
+    const sameFileCopies = copies.filter(copy => copy && String(copy.fileId) === fileId);
+    const existing = sameFileCopies.length ? sameFileCopies[sameFileCopies.length - 1] : null;
+    const sku = existing && existing.sku != null && String(existing.sku) !== ''
+        ? existing.sku
+        : fileName.replace(/\.pdf$/i, '');
+    const maxCopyIndex = sameFileCopies.reduce((max, copy) => {
+        const value = Number(copy && copy.copyIndex) || 0;
+        return value > max ? value : max;
+    }, 0);
+    const copyIndex = sameFileCopies.length ? (maxCopyIndex + 1) : 1;
+    const nextCounter = (Number(copyCounter) || 0) + 1;
+    return {
+        copyCounter: nextCounter,
+        copy: {
+            sku: sku,
+            copyIndex: copyIndex,
+            fileId: fileId,
+            fileName: fileName,
+            thumbnailUrl: null,
+            key: `copy-${nextCounter}-${fileId}-${copyIndex}`
+        }
+    };
+}
+
 function skuSearchNoteText(state, value) {
     const label = value == null ? '' : String(value);
     if (state === 'searching') return 'Searching…';
     if (state === 'found') return `Found & downloaded: ${label}`;
+    if (state === 'added') return `Added: ${label}`;
     if (state === 'missing') return `File not found: ${label}`;
     if (state === 'error') return `Error: ${label}`;
     return '';
@@ -13752,7 +13784,7 @@ function skuSearchPushLog(entry) {
 function skuSearchSetNote(state, value) {
     if (!skuSearchNote) return;
     skuSearchNote.textContent = skuSearchNoteText(state, value);
-    skuSearchNote.classList.toggle('is-found', state === 'found');
+    skuSearchNote.classList.toggle('is-found', state === 'found' || state === 'added');
     skuSearchNote.classList.toggle('is-error', state === 'missing' || state === 'error');
 }
 
@@ -13819,11 +13851,58 @@ async function runSkuSearchDownload() {
     }
 }
 
+async function runSkuSearchAddToView() {
+    if (skuSearchBusy) return;
+    if (!skuSearchInput) return;
+    const raw = skuSearchInput.value.trim();
+    if (!raw) return;
+    skuSearchBusy = true;
+    skuSearchSetNote('searching');
+    try {
+        let matches = skuSearchFindMatches(raw, await skuSearchListFiles(false));
+        if (!matches.length) {
+            try {
+                matches = skuSearchFindMatches(raw, await skuSearchListFiles(true));
+            } catch (refreshError) {
+                matches = [];
+            }
+        }
+        if (!matches.length) {
+            skuSearchSetNote('missing', raw);
+            skuSearchPushLog({ ok: false, text: `Not found: ${raw}`, at: Date.now() });
+            return;
+        }
+        const file = matches[0];
+        const built = skuSearchBuildAddedCopy(file, skuDriveState.expandedPdfs, skuDriveState.copyCounter);
+        skuDriveRecordUndo();
+        skuDriveState.copyCounter = built.copyCounter;
+        skuDriveState.expandedPdfs.push(built.copy);
+        if (skuDriveResults) skuDriveResults.hidden = false;
+        skuDriveEnsureSelectionValid();
+        renderSkuDriveWorkspace();
+        skuDriveSaveWorkspace();
+        if (typeof skuDriveStartPrefetch === 'function') skuDriveStartPrefetch();
+        skuSearchSetNote('added', file.name);
+        skuSearchPushLog({ ok: true, text: `Added: ${file.name}`, at: Date.now() });
+        skuSearchInput.select();
+    } catch (error) {
+        console.error('SKU search add failed:', error);
+        const message = error && error.message ? error.message : 'Add failed';
+        skuSearchSetNote('error', message);
+        skuSearchPushLog({ ok: false, text: `${raw}: ${message}`, at: Date.now() });
+    } finally {
+        skuSearchBusy = false;
+    }
+}
+
+if (skuSearchDownloadBtn) skuSearchDownloadBtn.addEventListener('click', runSkuSearchDownload);
+if (skuSearchAddBtn) skuSearchAddBtn.addEventListener('click', runSkuSearchAddToView);
+
 if (skuSearchInput) skuSearchInput.addEventListener('keydown', event => {
     if (event.key === 'Enter') {
         event.preventDefault();
         event.stopPropagation();
-        runSkuSearchDownload();
+        runSkuSearchAddToView();
     }
 });
 

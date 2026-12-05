@@ -4181,8 +4181,10 @@ body.sku-drive-resizing .sku-drive-drop-resize::after {
 .tab-btn.devices-link { margin-left: auto; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
 
 .sku-drive-sku-search{display:inline-flex;flex-direction:column;gap:3px;min-width:220px}
+.sku-drive-sku-search-row{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
 .sku-drive-sku-search-input{box-sizing:border-box;width:220px;height:34px;padding:4px 8px;font-size:0.82rem;border:1px solid var(--border-color, #cbd5e1);border-radius:6px;background:#fff}
 .sku-drive-sku-search-input:focus{outline:2px solid var(--primary-color, #2563eb);outline-offset:1px}
+.sku-drive-sku-search-btn{padding:4px 8px;font-size:0.8rem;white-space:nowrap;height:34px;line-height:1}
 .sku-drive-sku-search-note{min-height:1.1em;font-size:0.8rem;font-weight:600;color:var(--text-secondary)}
 .sku-drive-sku-search-note.is-found{color:#15803d}
 .sku-drive-sku-search-note.is-error{color:#b91c1c}
