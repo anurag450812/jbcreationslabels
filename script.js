@@ -9067,10 +9067,44 @@ function enhanceImageForBarcode(canvas) {
     return enhanced;
 }
 
+const AMAZON_OCR_LANG_PATH = 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0';
+const AMAZON_OCR_TIMEOUT_MS = 45000;
+let amazonOcrWorkerPromise = null;
+let amazonOcrDisabledForRun = false;
+
+async function getAmazonOcrWorker() {
+    if (!amazonOcrWorkerPromise) {
+        amazonOcrWorkerPromise = (async () => {
+            const worker = await Tesseract.createWorker({ langPath: AMAZON_OCR_LANG_PATH });
+            await worker.loadLanguage('eng');
+            await worker.initialize('eng');
+            return worker;
+        })();
+    }
+    try {
+        return await amazonOcrWorkerPromise;
+    } catch (error) {
+        amazonOcrWorkerPromise = null;
+        throw error;
+    }
+}
+
+function withAmazonOcrTimeout(promise, ms) {
+    let timer;
+    const timeout = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('OCR timed out after ' + ms + 'ms')), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 /**
  * OCR scan of PDF page to extract AWB text (for image-based PDFs)
  */
 async function ocrScanForAWB(pdfjsPage) {
+    if (amazonOcrDisabledForRun) {
+        console.log('[OCR Scanner] OCR disabled for this run after a previous timeout');
+        return null;
+    }
     try {
         console.log('[OCR Scanner] Starting OCR for AWB extraction...');
         
@@ -9094,16 +9128,10 @@ async function ocrScanForAWB(pdfjsPage) {
         // Perform OCR on top 25% of page (where AWB typically is)
         const topRegion = extractCanvasRegion(enhancedCanvas, 0, 0, enhancedCanvas.width, enhancedCanvas.height / 4);
         
-        const { data: { text } } = await Tesseract.recognize(
-            topRegion.toDataURL('image/png'),
-            'eng',
-            {
-                logger: m => {
-                    if (m.status === 'recognizing text') {
-                        console.log(`[OCR Scanner] Progress: ${Math.round(m.progress * 100)}%`);
-                    }
-                }
-            }
+        const worker = await withAmazonOcrTimeout(getAmazonOcrWorker(), AMAZON_OCR_TIMEOUT_MS);
+        const { data: { text } } = await withAmazonOcrTimeout(
+            worker.recognize(topRegion.toDataURL('image/png')),
+            AMAZON_OCR_TIMEOUT_MS
         );
 
         console.log('[OCR Scanner] OCR complete, searching for AWB...');
@@ -9126,6 +9154,13 @@ async function ocrScanForAWB(pdfjsPage) {
         console.log('[OCR Scanner] No AWB found in OCR text');
     } catch (error) {
         console.log('[OCR Scanner] OCR failed:', error.message);
+        if (error && error.message && error.message.includes('timed out')) {
+            amazonOcrDisabledForRun = true;
+            (amazonOcrWorkerPromise || Promise.resolve(null))
+                .then(w => w && w.terminate())
+                .catch(() => {});
+            amazonOcrWorkerPromise = null;
+        }
     }
     
     return null;
@@ -9228,6 +9263,7 @@ function buildAmazonLabelInfoText(skuData, invoiceDetectedQty, awbNumber) {
  * SKU/AWB overlaid on invoice area.
  */
 async function processAmazonBucket(bucket) {
+    amazonOcrDisabledForRun = false;
     const outputPdf = await PDFLib.PDFDocument.create();
     const helveticaBold = await outputPdf.embedFont(PDFLib.StandardFonts.HelveticaBold);
     let labelCount = 0;

@@ -44,7 +44,8 @@ const h = loadFunctions([
     'extractAmazonLineItemQuantities',
     'parseAmazonInvoicePageInfo',
     'groupAmazonOrderPages',
-    'buildAmazonLabelInfoText'
+    'buildAmazonLabelInfoText',
+    'withAmazonOcrTimeout'
 ]);
 
 test('extractAmazonSKU returns invoice-ordered SKUs with correct quantities', () => {
@@ -154,4 +155,23 @@ test('buildAmazonLabelInfoText uses multi-qty marker and single-SKU format', () 
     );
 });
 
-console.log(`\n${passed} tests passed\n`);
+(async () => {
+    const fastResult = await h.withAmazonOcrTimeout(Promise.resolve('ok'), 1000);
+    assert.strictEqual(fastResult, 'ok', 'fast promise should resolve');
+
+    let timeoutError = null;
+    try {
+        await h.withAmazonOcrTimeout(new Promise(() => {}), 20);
+    } catch (error) {
+        timeoutError = error;
+    }
+    assert.ok(timeoutError, 'never-resolving promise should reject');
+    assert.ok(/timed out/.test(timeoutError.message), 'error message should mention timed out');
+
+    passed += 1;
+    console.log('ok - withAmazonOcrTimeout resolves fast promises and times out slow ones');
+    console.log(`\n${passed} tests passed\n`);
+})().catch(error => {
+    console.error(error);
+    process.exit(1);
+});
