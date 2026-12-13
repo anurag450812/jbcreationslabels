@@ -4045,6 +4045,21 @@ function buildPageOrdersByAdjacency(pages) {
                 }
             }
 
+            // Amazon orders can span multiple invoice pages: consume following invoice
+            // continuation pages (i+2, i+3, ...) until the next label page.
+            if (currentPage.platform === 'amazon') {
+                for (let j = i + 2; j < filePages.length; j++) {
+                    const followingPage = filePages[j];
+                    const followingPageKey = getPageKey(followingPage);
+                    if (usedPages.has(followingPageKey)) break;
+                    if (isSorterLabelPage(followingPage)) break;
+                    const followingText = followingPage && typeof followingPage.text === 'string' ? followingPage.text : '';
+                    if (!hasAmazonInvoicePageMarkerForSorter(followingText)) break;
+                    invoicePages.push(followingPage);
+                    usedPages.add(followingPageKey);
+                }
+            }
+
             usedPages.add(currentPageKey);
             orders.push({ labelPage: currentPage, leadingPages, invoicePages, isBarcodeLabel: true });
         }
@@ -8194,9 +8209,36 @@ function extractAmazonSKU(textContentItems) {
         }
     }
 
-    // Extract quantities with layered strategy
-    const qtyValues = [];
-    const addQtyValue = (val, y = Number.NEGATIVE_INFINITY) => {
+    // Always also harvest SKUs from stream order (handles items split across rows)
+    const streamMatches = [...fullText.matchAll(/\(\s*([^\s()]+)\s*\)\s*HSN/gi)];
+    for (const m of streamMatches) {
+        const candidate = (m[1] || '').trim();
+        if (candidate.length < 2) continue;
+        if (!results.some(r => r.sku === candidate)) {
+            results.push({ sku: candidate, qty: '1' });
+            console.log(`[Amazon SKU] Stream-order fallback found SKU: "${candidate}"`);
+        }
+    }
+
+    // Keep results in invoice (top-to-bottom / stream) order so qty assignment lines up
+    results.sort((a, b) => {
+        const ia = fullText.indexOf(a.sku);
+        const ib = fullText.indexOf(b.sku);
+        if (ia === -1 && ib === -1) return 0;
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+    });
+
+    // Prefer per-line-item quantities from the invoice table when available
+    const lineItemQtys = extractAmazonLineItemQuantities(items);
+    let qtyValues = [];
+    if (results.length > 0 && lineItemQtys.length === results.length) {
+        for (let k = 0; k < results.length; k++) {
+            results[k].qty = String(lineItemQtys[k]);
+        }
+    } else {
+        const addQtyValue = (val, y = Number.NEGATIVE_INFINITY) => {
         const normalized = String(val || '').trim();
         if (!/^\d{1,3}$/.test(normalized)) return;
         const numericVal = parseInt(normalized, 10);
@@ -8267,6 +8309,7 @@ function extractAmazonSKU(textContentItems) {
             results[k].qty = qtyValues[k].val;
         }
     }
+    }
 
     // Fallback: regex on full text — bracket content with NO spaces, followed by HSN
     if (results.length === 0) {
@@ -8293,6 +8336,88 @@ function extractAmazonSKU(textContentItems) {
 
     console.log(`[Amazon SKU] Extraction complete. Found ${results.length} SKU(s):`, results);
     return results;
+}
+
+/**
+ * Extract one quantity per invoice line item (top to bottom) from Amazon invoice text items.
+ * Uses the Qty header column position, falling back to the "₹amount qty ₹amount" group.
+ */
+function extractAmazonLineItemQuantities(textContentItems) {
+    if (!Array.isArray(textContentItems) || textContentItems.length === 0) {
+        return [];
+    }
+
+    const items = textContentItems
+        .map(item => {
+            const text = item && item.str ? String(item.str).trim() : '';
+            const transform = item && item.transform ? item.transform : null;
+            return {
+                text,
+                x: transform && transform.length >= 6 ? transform[4] : 0,
+                y: transform && transform.length >= 6 ? transform[5] : 0,
+            };
+        })
+        .filter(item => item.text.length > 0);
+
+    if (items.length === 0) return [];
+
+    const sortedByY = [...items].sort((a, b) => b.y - a.y);
+    const rows = [];
+    for (const item of sortedByY) {
+        let row = null;
+        for (let i = rows.length - 1; i >= 0; i--) {
+            if (Math.abs(rows[i].y - item.y) <= 3) {
+                row = rows[i];
+                break;
+            }
+        }
+        if (!row) {
+            row = { y: item.y, items: [] };
+            rows.push(row);
+        }
+        row.items.push(item);
+    }
+    rows.sort((a, b) => b.y - a.y);
+    for (const row of rows) row.items.sort((a, b) => a.x - b.x);
+
+    const headerRow = rows.find(row =>
+        row.items.some(it => /Description/i.test(it.text)) &&
+        row.items.some(it => /^Qty$/i.test(it.text))
+    );
+    if (!headerRow) return [];
+
+    const qtyHeaderItem = headerRow.items.find(it => /^Qty$/i.test(it.text));
+    const qtyX = qtyHeaderItem ? qtyHeaderItem.x : null;
+    const headerRowIndex = rows.indexOf(headerRow);
+    const quantities = [];
+
+    for (let i = headerRowIndex + 1; i < rows.length; i++) {
+        const row = rows[i];
+        const rowText = row.items.map(it => it.text).join(' ');
+        if (/TOTAL/i.test(rowText) || /Amount\s+in\s+Words/i.test(rowText)) break;
+
+        let qty = null;
+        if (qtyX !== null) {
+            let best = null;
+            for (const item of row.items) {
+                if (!/^\d{1,3}$/.test(item.text)) continue;
+                const xDiff = Math.abs(item.x - qtyX);
+                if (xDiff <= 45 && (!best || xDiff < best.xDiff)) {
+                    best = { value: item.text, xDiff };
+                }
+            }
+            if (best) qty = best.value;
+        }
+
+        if (qty === null) {
+            const grouped = rowText.match(/₹\s*[\d,]+(?:\.\d+)?\s+(\d{1,3})\s+₹/);
+            if (grouped) qty = grouped[1];
+        }
+
+        if (qty !== null) quantities.push(String(qty));
+    }
+
+    return quantities;
 }
 
 /**
@@ -9028,6 +9153,77 @@ async function extractAmazonAWB(pdfjsPage) {
 }
 
 /**
+ * Parse Amazon invoice page markers (invoice title + page X of Y).
+ */
+function parseAmazonInvoicePageInfo(text) {
+    const source = typeof text === 'string' ? text : '';
+    const isInvoice = /tax\s+invoice\s*\/\s*bill\s+of\s+supply\s*\/\s*cash\s+memo/i.test(source)
+        || /tax\s+invoice/i.test(source);
+    const pageMatch = source.match(/Page\s+(\d+)\s+of\s+(\d+)/i);
+    return {
+        isInvoice,
+        page: pageMatch ? parseInt(pageMatch[1], 10) : null,
+        total: pageMatch ? parseInt(pageMatch[2], 10) : null,
+    };
+}
+
+/**
+ * Group Amazon pages into orders: each non-invoice page is a label, following invoice pages
+ * belong to that order until the next non-invoice page. Falls back to pairs when no invoices.
+ */
+function groupAmazonOrderPages(pageInfos) {
+    const infos = Array.isArray(pageInfos) ? pageInfos : [];
+    const hasAnyInvoice = infos.some(info => info && info.isInvoice);
+    const groups = [];
+
+    if (!hasAnyInvoice) {
+        for (let i = 0; i < infos.length; i += 2) {
+            groups.push({
+                labelPageIdx: i,
+                invoicePageIdxs: (i + 1 < infos.length) ? [i + 1] : [],
+            });
+        }
+        return groups;
+    }
+
+    let current = null;
+    for (let i = 0; i < infos.length; i++) {
+        const info = infos[i];
+        if (info && info.isInvoice) {
+            if (!current) {
+                current = { labelPageIdx: null, invoicePageIdxs: [] };
+                groups.push(current);
+            }
+            current.invoicePageIdxs.push(i);
+        } else {
+            current = { labelPageIdx: i, invoicePageIdxs: [] };
+            groups.push(current);
+        }
+    }
+
+    return groups;
+}
+
+/**
+ * Build the reserved bottom info text for an Amazon label page.
+ */
+function buildAmazonLabelInfoText(skuData, invoiceDetectedQty, awbNumber) {
+    const data = Array.isArray(skuData) ? skuData : [];
+    const hasMultiSku = data.length >= 2;
+    const hasMultiQty =
+        data.some(s => parseInt(s && s.qty, 10) > 1) ||
+        (Number.isFinite(invoiceDetectedQty) && invoiceDetectedQty > 1);
+    const isMultiQtyOrder = hasMultiSku || hasMultiQty;
+
+    const uniqueSkus = Array.from(new Set(data.map(s => s && s.sku).filter(Boolean)));
+    const skuText = isMultiQtyOrder
+        ? 'Multi Quantity Order'
+        : (uniqueSkus.length > 0 ? `SKU: ${uniqueSkus.join(', ')}` : '');
+    const awbText = awbNumber ? `AWB: ${awbNumber}` : '';
+    return [skuText, awbText].filter(Boolean).join(' | ');
+}
+
+/**
  * AMAZON: Portrait 4x6 layout with label (top) and invoice (bottom), both rotated 90°.
  * SKU/AWB overlaid on invoice area.
  */
@@ -9041,41 +9237,67 @@ async function processAmazonBucket(bucket) {
         const srcPdfjs = await pdfjsLib.getDocument({ data: item.data.slice(0) }).promise;
         const numPages = srcPdf.getPageCount();
 
-        // Process in pairs: page 1+2, 3+4, etc.
-        for (let p = 0; p < numPages; p += 2) {
-            const labelPageIdx = p;
-            const invoicePageIdx = p + 1;
+        // Read text for every page first (one getTextContent call per page)
+        const pageTextItems = [];
+        const pageInfos = [];
+        for (let p = 0; p < numPages; p++) {
+            const page = await srcPdfjs.getPage(p + 1);
+            const tc = await page.getTextContent();
+            const items = tc.items || [];
+            pageTextItems.push(items);
+            pageInfos.push(parseAmazonInvoicePageInfo(items.map(i => (i && i.str) || '').join('\n')));
+        }
+
+        const groups = groupAmazonOrderPages(pageInfos);
+
+        for (const group of groups) {
+            const hasLabelPage = group.labelPageIdx !== null && group.labelPageIdx !== undefined;
+            const hasInvoicePage = group.invoicePageIdxs.length > 0;
+            if (!hasLabelPage && !hasInvoicePage) continue;
 
             let skuData = [];
             let invoiceDetectedQty = null;
             let awbNumber = null;
 
-            // Extract AWB from label page (odd page) using OCR
-            const labelPage = await srcPdfjs.getPage(labelPageIdx + 1);
-            awbNumber = await extractAmazonAWB(labelPage);
+            // OCR the AWB only on the label page
+            if (hasLabelPage) {
+                const labelPage = await srcPdfjs.getPage(group.labelPageIdx + 1);
+                awbNumber = await extractAmazonAWB(labelPage);
+            }
 
-            // Extract SKU from invoice page (even page)
-            if (invoicePageIdx < numPages) {
-                const invPage = await srcPdfjs.getPage(invoicePageIdx + 1);
-                const tc = await invPage.getTextContent();
-                skuData = extractAmazonSKU(tc.items);
-                invoiceDetectedQty = extractAmazonInvoiceQuantity(tc.items);
-
-                // Ensure quantity is available even if SKU extraction is partial/empty
-                if (invoiceDetectedQty && skuData.length === 0) {
-                    skuData = [{ sku: '', qty: String(invoiceDetectedQty) }];
-                } else if (invoiceDetectedQty && skuData.length > 0) {
-                    const firstQty = parseInt(skuData[0].qty, 10);
-                    if (!Number.isFinite(firstQty) || firstQty < invoiceDetectedQty) {
-                        skuData[0].qty = String(invoiceDetectedQty);
+            // Extract and merge SKU/qty from every invoice page of this order
+            for (const invIdx of group.invoicePageIdxs) {
+                const invItems = pageTextItems[invIdx] || [];
+                const invSkus = extractAmazonSKU(invItems);
+                for (const entry of invSkus) {
+                    if (!entry) continue;
+                    const existing = entry.sku ? skuData.find(s => s.sku === entry.sku) : null;
+                    if (existing) {
+                        const currentQty = parseInt(existing.qty, 10) || 0;
+                        const addQty = parseInt(entry.qty, 10) || 0;
+                        existing.qty = String(currentQty + addQty);
+                    } else {
+                        skuData.push({ sku: entry.sku, qty: entry.qty });
                     }
+                }
+
+                const detectedQty = extractAmazonInvoiceQuantity(invItems);
+                if (Number.isFinite(detectedQty)) {
+                    invoiceDetectedQty = invoiceDetectedQty === null
+                        ? detectedQty
+                        : Math.max(invoiceDetectedQty, detectedQty);
                 }
             }
 
-            // Get label page dimensions
-            const labelSrcPage = srcPdf.getPage(labelPageIdx);
-            const { width: labelW, height: labelH } = labelSrcPage.getSize();
-            const embeddedLabel = await outputPdf.embedPage(labelSrcPage);
+            // Ensure quantity is available even if SKU extraction is partial/empty
+            if (invoiceDetectedQty && skuData.length === 0) {
+                skuData = [{ sku: '', qty: String(invoiceDetectedQty) }];
+            } else if (invoiceDetectedQty && skuData.length === 1) {
+                const firstQty = parseInt(skuData[0].qty, 10);
+                if (!Number.isFinite(firstQty) || firstQty < invoiceDetectedQty) {
+                    skuData[0].qty = String(invoiceDetectedQty);
+                }
+            }
 
             labelCount++;
             const numText = `#${labelCount}`;
@@ -9084,59 +9306,54 @@ async function processAmazonBucket(bucket) {
             // ============================================================
             // LABEL OUTPUT PAGE: no crop, scaled to fit with reserved bottom info area
             // ============================================================
-            const labelOutPage = outputPdf.addPage([288, 432]);
-            const infoSpace = 28; // reserved bottom space for SKU + AWB text
-            const labelAvailH = 432 - infoSpace;
-            const labelScale = Math.min(288 / labelW, labelAvailH / labelH);
-            const labelDrawW = labelW * labelScale;
-            const labelDrawH = labelH * labelScale;
+            if (hasLabelPage) {
+                const labelSrcPage = srcPdf.getPage(group.labelPageIdx);
+                const { width: labelW, height: labelH } = labelSrcPage.getSize();
+                const embeddedLabel = await outputPdf.embedPage(labelSrcPage);
 
-            labelOutPage.drawPage(embeddedLabel, {
-                x: (288 - labelDrawW) / 2,
-                y: infoSpace + (labelAvailH - labelDrawH) / 2,
-                width: labelDrawW,
-                height: labelDrawH,
-            });
+                const labelOutPage = outputPdf.addPage([288, 432]);
+                const infoSpace = 28; // reserved bottom space for SKU + AWB text
+                const labelAvailH = 432 - infoSpace;
+                const labelScale = Math.min(288 / labelW, labelAvailH / labelH);
+                const labelDrawW = labelW * labelScale;
+                const labelDrawH = labelH * labelScale;
 
-            // Number overlay on label page
-            const labelNumWidth = helveticaBold.widthOfTextAtSize(numText, numFontSize);
-            labelOutPage.drawText(numText, {
-                x: 288 - labelNumWidth - 5,
-                y: 432 - numFontSize - 3,
-                size: numFontSize,
-                font: helveticaBold,
-                color: PDFLib.rgb(0, 0, 0),
-            });
+                labelOutPage.drawPage(embeddedLabel, {
+                    x: (288 - labelDrawW) / 2,
+                    y: infoSpace + (labelAvailH - labelDrawH) / 2,
+                    width: labelDrawW,
+                    height: labelDrawH,
+                });
 
-            // Reserved bottom text: SKU/AWB or Multi Quantity Order marker (no overlay)
-            const hasMultiSku = (skuData || []).length >= 2;
-            const hasMultiQty =
-                (skuData || []).some(s => parseInt(s && s.qty, 10) > 1) ||
-                (Number.isFinite(invoiceDetectedQty) && invoiceDetectedQty > 1);
-            const isMultiQtyOrder = hasMultiSku || hasMultiQty;
-
-            const uniqueSkus = Array.from(new Set((skuData || []).map(s => s && s.sku).filter(Boolean)));
-            const skuText = isMultiQtyOrder
-                ? 'Multi Quantity Order'
-                : (uniqueSkus.length > 0 ? `SKU: ${uniqueSkus.join(', ')}` : '');
-            const awbText = awbNumber ? `AWB: ${awbNumber}` : '';
-            const infoText = [skuText, awbText].filter(Boolean).join(' | ');
-
-            if (infoText) {
-                labelOutPage.drawText(infoText, {
-                    x: 6,
-                    y: 8,
-                    size: 10,
+                // Number overlay on label page
+                const labelNumWidth = helveticaBold.widthOfTextAtSize(numText, numFontSize);
+                labelOutPage.drawText(numText, {
+                    x: 288 - labelNumWidth - 5,
+                    y: 432 - numFontSize - 3,
+                    size: numFontSize,
                     font: helveticaBold,
                     color: PDFLib.rgb(0, 0, 0),
                 });
+
+                // Reserved bottom text: SKU/AWB or Multi Quantity Order marker (no overlay)
+                const infoText = buildAmazonLabelInfoText(skuData, invoiceDetectedQty, awbNumber);
+
+                if (infoText) {
+                    labelOutPage.drawText(infoText, {
+                        x: 6,
+                        y: 8,
+                        size: 10,
+                        font: helveticaBold,
+                        color: PDFLib.rgb(0, 0, 0),
+                    });
+                }
             }
 
             // ============================================================
-            // INVOICE OUTPUT PAGE: no crop, full-page fit, same number overlay
+            // INVOICE OUTPUT PAGES: no crop, full-page fit, same number overlay
             // ============================================================
-            if (invoicePageIdx < numPages) {
-                const invoiceSrcPage = srcPdf.getPage(invoicePageIdx);
+            for (const invIdx of group.invoicePageIdxs) {
+                const invoiceSrcPage = srcPdf.getPage(invIdx);
                 const { width: invW, height: invH } = invoiceSrcPage.getSize();
                 const embeddedInvoice = await outputPdf.embedPage(invoiceSrcPage);
                 const invoiceOutPage = outputPdf.addPage([288, 432]);
