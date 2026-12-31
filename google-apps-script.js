@@ -2214,7 +2214,8 @@ function handleWriteOrdersAndGetStockAnalysis(data) {
       success: true,
       message: 'Orders written and stock analysis retrieved',
       skusWritten: skuRows.length,
-      nonStockSkus: filteredSkus
+      nonStockSkus: filteredSkus,
+      podBuffer: data.includePodBuffer === true ? podBufferPlan_(spreadsheet, filteredSkus) : null
     });
     
   } catch (error) {
@@ -2566,4 +2567,76 @@ function handleGetStockAnalysisPrints(data) {
     Logger.log('Error in handleGetStockAnalysisPrints: ' + error.toString());
     return jsonResponse({ success: false, message: error.toString() });
   }
+}
+
+
+// Read-only POD buffer advice. Actual orders have already been written by the
+// existing handler; this helper never writes to any sheet.
+function podSkuKey_(value) {
+  return String(value || '').trim().toLowerCase().replace(/^jb-rk028$/, 'jb-rk28').replace(/^rk028$/, 'rk28').replace(/^jb-/, '');
+}
+
+function podReadDateKey_(value, tz) {
+  if (value instanceof Date && !isNaN(value.getTime())) return Utilities.formatDate(value, tz, 'yyyy-MM-dd');
+  if (typeof value === 'number' && isFinite(value) && value > 30000 && value < 100000) {
+    return Utilities.formatDate(new Date(Date.UTC(1899,11,30) + Math.floor(value) * 86400000), 'GMT', 'yyyy-MM-dd');
+  }
+  if (typeof value === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value.trim())) return value.trim();
+  return '';
+}
+
+function podComputeExtra_(counts, actual) {
+  if (!Array.isArray(counts) || counts.length !== 4 || counts.some(function(n) { return !Number.isInteger(n) || n < 0; })) return 0;
+  var prior = counts[0] + counts[1], recent = counts[2] + counts[3];
+  if (counts.filter(function(n) { return n > 0; }).length < 3 || (prior > 0 && recent * 2 <= prior)) return 0;
+  return Math.max(0, Math.min(2, Math.floor((prior + recent) / 4), Math.floor(Number(actual) || 0)));
+}
+
+function podBufferPlan_(spreadsheet, requested) {
+  try {
+    var zone = spreadsheet.getSpreadsheetTimeZone();
+    var today = Utilities.formatDate(new Date(), zone, 'yyyy-MM-dd');
+    var todayUTC = new Date(today + 'T00:00:00Z').getTime();
+    var dates = [];
+    for (var offset = 4; offset >= 1; offset--) {
+      dates.push(Utilities.formatDate(new Date(todayUTC - offset * 86400000), 'GMT', 'yyyy-MM-dd'));
+    }
+    var sheet = spreadsheet.getSheetByName('last 30 days data');
+    if (!sheet || sheet.getLastRow() < 2) return { version: 1, complete: false, dates: dates, extras: [] };
+    var rows = sheet.getRange(2, 1, sheet.getLastRow()-1, 9).getValues();
+    var seen = [false,false,false,false], invalid = [false,false,false,false];
+    var totals = Object.create(null);
+    rows.forEach(function(row) {
+      var day = dates.indexOf(podReadDateKey_(row[8], zone));
+      if (day < 0) return;
+      var original = String(row[0] || '').trim();
+      if (!/^jb-[a-z0-9]/i.test(original)) { invalid[day] = true; return; }
+      var key = podSkuKey_(original);
+      if (!key) { invalid[day] = true; return; }
+      seen[day] = true;
+      if (!totals[key]) totals[key] = [0,0,0,0];
+      totals[key][day]++;
+    });
+    var complete = seen.every(function(v,i) { return v && !invalid[i]; });
+    var extras = [];
+    if (complete) {
+      requested.forEach(function(item) {
+        var extra = podComputeExtra_(totals[podSkuKey_(item.sku)] || [0,0,0,0], item.quantity);
+        if (extra > 0) extras.push({ sku: item.sku, extra: extra });
+      });
+    }
+    return { version: 1, complete: complete, dates: dates, extras: extras };
+  } catch (error) {
+    Logger.log('POD read-only history unavailable: ' + error.message);
+    return { version: 1, complete: false, extras: [] };
+  }
+}
+
+// Editor-only, read-only verification. Does not call the order-writing handler.
+function verifyPodBufferReadOnly() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName('STOCK ANALYSIS');
+  var items = sheet.getRange(2,3,Math.max(1,sheet.getLastRow()-1),2).getValues().filter(function(r){ return /^jb-[a-z0-9]/i.test(String(r[0]||'').trim()) && Number.isInteger(Number(r[1])) && Number(r[1])>0; }).map(function(r){return {sku:String(r[0]).trim(),quantity:Number(r[1])};});
+  var plan=podBufferPlan_(ss,items);
+  Logger.log(JSON.stringify({complete:plan.complete,dates:plan.dates,podSKUs:items.length,eligible:plan.extras.length,extraUnits:plan.extras.reduce(function(total,r){return total+r.extra;},0)}));
 }

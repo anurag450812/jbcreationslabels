@@ -10439,6 +10439,32 @@ const skuDriveManufacturingTab = document.getElementById('skuDriveManufacturingT
 const skuDriveReplenishmentTab = document.getElementById('skuDriveReplenishmentTab');
 const skuDriveWorkflowHint = document.getElementById('skuDriveWorkflowHint');
 let skuDriveActiveWorkflow = 'manufacturing';
+let skuDrivePodTargets = null;
+
+// Plans are calculated from unmodified STOCK ANALYSIS POD order quantities.
+// Backend may advise a maximum of two extras; incomplete history fails closed.
+function skuDriveBuildPodTargets(items, advice) {
+    const extras = new Map();
+    if (advice && advice.version === 1 && advice.complete === true && Array.isArray(advice.extras)) {
+        for (const item of advice.extras) {
+            const extra = Number(item.extra);
+            if (Number.isInteger(extra) && extra >= 0 && extra <= 2) extras.set(skuDriveNormalizeSkuKey(item.sku), extra);
+        }
+    }
+    const targets = Object.create(null);
+    for (const item of items || []) {
+        const actual = Number(item.quantity);
+        if (!Number.isInteger(actual) || actual <= 0) continue;
+        const key = skuDriveNormalizeSkuKey(item.sku);
+        const extra = Math.min(actual, extras.get(key) || 0);
+        targets[key] = { sku: item.sku, actual, extra, manufacturing: actual + extra, replenishment: Math.max(2, actual + extra) };
+    }
+    return targets;
+}
+
+function skuDrivePodItems(targets, workflow) {
+    return Object.values(targets || {}).map(t => ({ sku: t.sku, quantity: t[workflow] }));
+}
 let skuDriveWorkflowSnapshots = { manufacturing: null, replenishment: null };
 
 function skuDriveCaptureWorkflow() {
@@ -10452,7 +10478,8 @@ function skuDriveCaptureWorkflow() {
         showAllFiles: skuDriveState.showAllFiles,
         singleSubgroupMode: skuDriveState.singleSubgroupMode,
         groupMatchingFiles: skuDriveState.groupMatchingFiles,
-        droppedViewOpen: skuDriveState.droppedViewOpen
+        droppedViewOpen: skuDriveState.droppedViewOpen,
+        missingSkus: skuDriveState.missingSkus.map(item => ({ ...item }))
     };
 }
 
@@ -10471,6 +10498,7 @@ function skuDriveApplyWorkflow(data) {
     skuDriveState.singleSubgroupMode = !!data.singleSubgroupMode;
     skuDriveState.groupMatchingFiles = !!data.groupMatchingFiles;
     skuDriveState.droppedViewOpen = !!data.droppedViewOpen;
+    if (Array.isArray(data.missingSkus)) skuDriveState.missingSkus = data.missingSkus.map(item => ({ ...item }));
     skuDriveState.selectedCardIds.clear();
     skuDriveState.selectedDroppedKeys.clear();
     skuDriveState.lastSelectedCardId = null;
@@ -10490,9 +10518,13 @@ function skuDriveUpdateWorkflowTabs() {
         button.disabled = busy || (button === skuDriveReplenishmentTab && !ready);
     }
     if (skuDriveStockRefillBtn) skuDriveStockRefillBtn.hidden = !replenish;
+    for (const button of [skuDriveCopyBtn, skuDrivePasteBtn]) {
+        if (button) button.hidden = !!skuDrivePodTargets;
+    }
     if (skuDriveWorkflowHint) skuDriveWorkflowHint.textContent = !ready
         ? 'Process a fresh order batch to initialise both tabs.'
-        : (replenish ? 'Check remaining prints; Stock Refill uses only this tab.' : 'Check finished paintings; prepare manufacturing quantities.');
+        : (replenish ? 'Check remaining prints; Stock Refill uses only this tab.' : 'Check finished paintings; prepare manufacturing quantities.')
+            + (skuDrivePodTargets ? ' Fixed quantities — no doubling needed.' : '');
 }
 
 function skuDriveSwitchWorkflow(workflow) {
@@ -10501,6 +10533,7 @@ function skuDriveSwitchWorkflow(workflow) {
     skuDriveWorkflowSnapshots[skuDriveActiveWorkflow] = skuDriveCaptureWorkflow();
     skuDriveActiveWorkflow = workflow;
     skuDriveApplyWorkflow(skuDriveWorkflowSnapshots[workflow]);
+    renderSkuDriveMissingSkus();
     skuDriveSetActionStatus('');
     skuDrivePersistViewSettings();
     renderSkuDriveWorkspace();
@@ -10508,10 +10541,19 @@ function skuDriveSwitchWorkflow(workflow) {
     skuDriveStartPrefetch();
 }
 
-function skuDriveInitialiseWorkflows() {
+function skuDriveInitialiseWorkflows(printItems) {
     skuDriveActiveWorkflow = 'manufacturing';
     skuDriveWorkflowSnapshots.manufacturing = skuDriveCaptureWorkflow();
+    if (Array.isArray(printItems)) {
+        matchSkuDrivePdfs(printItems);
+        skuDriveState.movedCopyKeys.clear();
+        skuDriveState.moveBatches = [];
+        skuDriveState.undoStack = [];
+        skuDriveState.clipboard = [];
+        skuDriveApplyDefaultSelection();
+    }
     skuDriveWorkflowSnapshots.replenishment = skuDriveCaptureWorkflow();
+    skuDriveApplyWorkflow(skuDriveWorkflowSnapshots.manufacturing);
 }
 
 function skuDrivePersistedWorkflow(snapshot) {
@@ -10944,7 +10986,7 @@ function updateSkuDriveTopbar() {
     if (skuDriveNameInBtn) skuDriveNameInBtn.disabled = skuDriveState.nameScale >= SKU_DRIVE_MAX_NAME_SCALE;
     if (skuDriveOverlaySlider) skuDriveOverlaySlider.value = String(skuDriveState.overlayCountScale);
     if (skuDriveDownloadMergedBtn) skuDriveDownloadMergedBtn.disabled = skuDriveState.actionsBusy || queueCount === 0;
-    if (skuDriveStockRefillBtn) skuDriveStockRefillBtn.disabled = skuDriveState.actionsBusy || skuDriveActiveWorkflow !== 'replenishment' || queueCount === 0;
+    if (skuDriveStockRefillBtn) skuDriveStockRefillBtn.disabled = skuDriveState.actionsBusy || skuDriveActiveWorkflow !== 'replenishment';
     skuDriveUpdateWorkflowTabs();
     if (skuDriveCopyBtn) skuDriveCopyBtn.disabled = skuDriveState.selectedCardIds.size === 0;
     if (skuDrivePasteBtn) skuDrivePasteBtn.disabled = skuDriveState.clipboard.length === 0;
@@ -11258,6 +11300,15 @@ function skuDriveCreateFileCard(card) {
     heading.textContent = label;
     heading.title = title;
     meta.appendChild(heading);
+    const plan = skuDrivePodTargets && skuDrivePodTargets[skuDriveNormalizeSkuKey(primaryCopy.sku)];
+    if (plan) {
+        const detail = document.createElement('span');
+        detail.className = 'sku-drive-pod-detail';
+        detail.textContent = skuDriveActiveWorkflow === 'manufacturing'
+            ? (plan.extra ? plan.actual + ' orders + ' + plan.extra + ' buffer' : plan.actual + ' orders')
+            : plan.actual + ' orders · ' + plan.replenishment + ' print target';
+        meta.appendChild(detail);
+    }
 
     cardElement.append(thumbnailWrap, meta);
 
@@ -12084,6 +12135,7 @@ function skuDriveGetSelectedCards() {
 }
 
 function skuDriveCopySelectedCards() {
+    if (skuDrivePodTargets) { skuDriveSetActionStatus('Automatic quantities: use Undo to restore removed items.'); return; }
     const selectedCards = skuDriveGetSelectedCards();
 
     if (selectedCards.length === 0) {
@@ -12106,6 +12158,7 @@ function skuDriveCopySelectedCards() {
 }
 
 function skuDrivePasteClipboard() {
+    if (skuDrivePodTargets) { skuDriveSetActionStatus('Automatic quantities: doubling is not needed.'); return; }
     const entries = skuDriveState.clipboard;
 
     if (!entries || entries.length === 0) {
@@ -12461,7 +12514,8 @@ function skuDriveBuildWorkspaceSnapshot() {
     skuDriveWorkflowSnapshots[skuDriveActiveWorkflow] = skuDriveCaptureWorkflow();
 
     const snapshot = {
-        version: 2,
+        version: 3,
+        podTargets: skuDrivePodTargets,
         activeWorkflow: skuDriveActiveWorkflow,
         workflows: {
             manufacturing: skuDrivePersistedWorkflow(skuDriveWorkflowSnapshots.manufacturing),
@@ -12539,6 +12593,7 @@ function skuDriveRestoreWorkspace() {
 
         const data = JSON.parse(rawWorkspace);
         if (!data || !Array.isArray(data.copies)) return;
+        skuDrivePodTargets = data.podTargets && typeof data.podTargets === 'object' ? data.podTargets : null;
         if (data.copies.length === 0 && (!Array.isArray(data.missingSkus) || data.missingSkus.length === 0) && !(data.workflows && data.workflows.replenishment)) return;
 
         skuDriveState.expandedPdfs = data.copies.map(copy => ({
@@ -12600,6 +12655,7 @@ function skuDriveRestoreWorkspace() {
             skuDriveWorkflowSnapshots = data.workflows;
             skuDriveActiveWorkflow = data.activeWorkflow === 'replenishment' ? 'replenishment' : 'manufacturing';
             skuDriveApplyWorkflow(skuDriveWorkflowSnapshots[skuDriveActiveWorkflow]);
+            renderSkuDriveMissingSkus();
         } else {
             skuDriveActiveWorkflow = 'manufacturing';
             skuDriveWorkflowSnapshots = { manufacturing: skuDriveCaptureWorkflow(), replenishment: null };
@@ -13026,12 +13082,14 @@ async function runSkuDriveProcess(fromSheet) {
         const sheetResult = await postToSheets({
             action: 'writeOrdersAndGetStockAnalysis',
             skus,
-            waitTimeSeconds: fromSheet ? 0 : 3
+            waitTimeSeconds: fromSheet ? 0 : 3,
+            includePodBuffer: true
         });
         if (!sheetResult || !sheetResult.success) {
             throw new Error((sheetResult && sheetResult.message) || 'Sheet update failed');
         }
         skuDriveState.nonStockSkus = sheetResult.nonStockSkus || [];
+        const nextPodTargets = skuDriveBuildPodTargets(skuDriveState.nonStockSkus, sheetResult.podBuffer);
 
         skuDriveSetStatus('Listing Drive PDFs...');
         const listResult = skuDriveState.driveFolderId === SKU_DRIVE_TEST_FOLDER_ID ? await listingPromise : await postToSheets({
@@ -13044,16 +13102,20 @@ async function runSkuDriveProcess(fromSheet) {
         skuDriveState.drivePdfs = listResult.files || [];
         skuDriveRememberFileSizes(skuDriveState.drivePdfs);
 
-        matchSkuDrivePdfs();
-        renderSkuDriveMissingSkus();
+        skuDrivePodTargets = nextPodTargets;
+        matchSkuDrivePdfs(skuDrivePodItems(skuDrivePodTargets, 'manufacturing'));
 
         skuDriveState.movedCopyKeys.clear();
         skuDriveState.moveBatches = [];
         skuDriveState.selectedCardIds.clear();
         skuDriveApplyDefaultSelection();
-        skuDriveInitialiseWorkflows();
-
-        skuDriveSetStatus(`Done - ${skuDriveState.expandedPdfs.length} PDF copies ready in both tabs.`);
+        skuDriveInitialiseWorkflows(skuDrivePodItems(skuDrivePodTargets, 'replenishment'));
+        renderSkuDriveMissingSkus();
+        const mCount = skuDriveWorkflowSnapshots.manufacturing.expandedPdfs.length;
+        const pCount = skuDriveWorkflowSnapshots.replenishment.expandedPdfs.length;
+        const historyNote = sheetResult.podBuffer && sheetResult.podBuffer.complete === true
+            ? '' : ' Four-day history unavailable/incomplete: no manufacturing buffers added.';
+        skuDriveSetStatus(`Done - Manufacturing: ${mCount} PDFs; Print Replenishment: ${pCount} PDFs.` + historyNote);
         if (skuDriveResults) skuDriveResults.hidden = false;
         renderSkuDriveWorkspace();
         skuDriveSaveWorkspace();
@@ -13094,12 +13156,12 @@ function renderSkuDriveCounts() {
     skuDriveCounts.hidden = false;
 }
 
-function matchSkuDrivePdfs() {
+function matchSkuDrivePdfs(items = skuDriveState.nonStockSkus) {
     const expandedPdfs = [];
     const missingSkus = [];
     skuDriveState.copyCounter = 0;
 
-    for (const item of skuDriveState.nonStockSkus) {
+    for (const item of items) {
         const normalizedSku = skuDriveNormalizeSku(item.sku);
         const matchedPdf = skuDriveState.drivePdfs.find(pdf => {
             const pdfSku = pdf.skuKey || String(pdf.name || '').replace(/\.pdf$/i, '');
@@ -13912,22 +13974,19 @@ function stockRefillDownloadBlob(blob, fileName) {
 
 async function runSkuDriveStockRefillZip() {
     if (skuDriveState.actionsBusy || skuDriveActiveWorkflow !== 'replenishment') return;
-    if (skuDriveGetQueueCopies().length === 0) {
-        skuDriveSetActionStatus('No PDFs to include.', true);
-        return;
-    }
-
     const defaultTitle = 'pinset-1set parts of visible files + totalpinset + STOCK ANALYSIS refill PDFs in one ZIP';
     skuDriveSetActionsBusy(true);
     skuDriveSetActionStatus('Building merged PDF...');
 
     try {
-        const mergedBytes = await buildSkuDriveMergedPdf((done, total) => {
-            if (total > 0) skuDriveSetActionStatus(`Fetching PDFs ${done}/${total}...`);
-        });
-
-        skuDriveSetActionStatus('Splitting pinset PDF...');
-        const pinset = await stockRefillSplitPinsetPdf(mergedBytes);
+        let pinset = { parts: [], totalPages: 0 };
+        if (skuDriveGetQueueCopies().length > 0) {
+            const mergedBytes = await buildSkuDriveMergedPdf((done, total) => {
+                if (total > 0) skuDriveSetActionStatus(`Fetching PDFs ${done}/${total}...`);
+            });
+            skuDriveSetActionStatus('Splitting pinset PDF...');
+            pinset = await stockRefillSplitPinsetPdf(mergedBytes);
+        }
 
         const jsZipPromise = stockRefillLoadJsZip();
         jsZipPromise.catch(() => {});
@@ -13972,6 +14031,10 @@ async function runSkuDriveStockRefillZip() {
             entries = stockRefillComposeZipEntries(pinset.parts, pinset.totalPages, plan.items, fetched.results);
         }
 
+        if (!entries.length) {
+            skuDriveSetActionStatus(needsAppsScriptUpdate ? 'Could not verify bulk-stock print requirements.' : (missing.length || failures.length ? 'Print files missing or failed; check requirements.' : 'No prints required.'), needsAppsScriptUpdate || missing.length > 0 || failures.length > 0);
+            return;
+        }
         skuDriveSetActionStatus('Creating ZIP...');
         const JSZip = await jsZipPromise;
         const zip = new JSZip();

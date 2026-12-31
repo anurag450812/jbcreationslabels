@@ -4202,3 +4202,6 @@ body.sku-drive-resizing .sku-drive-drop-resize::after {
 .sku-drive-workflow-tabs .sku-drive-btn[aria-pressed="true"] { font-weight:700; }
 .sku-drive-workflow-hint { font-size:0.83rem; opacity:0.82; }
 #skuDriveStockRefillBtn[hidden] { display:none !important; }
+
+.sku-drive-pod-detail { display:block; font-size:0.72rem; opacity:0.9; }
+#skuDriveCopyBtn[hidden], #skuDrivePasteBtn[hidden] { display:none !important; }
