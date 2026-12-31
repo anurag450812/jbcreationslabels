@@ -4195,3 +4195,10 @@ body.sku-drive-resizing .sku-drive-drop-resize::after {
 .sku-drive-sku-search-log li.is-found{color:#15803d}
 .sku-drive-sku-search-log li.is-error{color:#b91c1c}
 .sku-drive-sku-search-log li time{color:var(--text-secondary)}
+
+
+/* Two independent POD workflows with a shared, unchanged editing workspace. */
+.sku-drive-workflow-tabs { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 10px; }
+.sku-drive-workflow-tabs .sku-drive-btn[aria-pressed="true"] { font-weight:700; }
+.sku-drive-workflow-hint { font-size:0.83rem; opacity:0.82; }
+#skuDriveStockRefillBtn[hidden] { display:none !important; }

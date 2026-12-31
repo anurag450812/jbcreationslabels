@@ -10435,6 +10435,93 @@ const skuDriveResults = document.getElementById('skuDriveResults');
 const skuDrivePdfGrid = document.getElementById('skuDrivePdfGrid');
 const skuDriveDownloadMergedBtn = document.getElementById('skuDriveDownloadMergedBtn');
 const skuDriveStockRefillBtn = document.getElementById('skuDriveStockRefillBtn');
+const skuDriveManufacturingTab = document.getElementById('skuDriveManufacturingTab');
+const skuDriveReplenishmentTab = document.getElementById('skuDriveReplenishmentTab');
+const skuDriveWorkflowHint = document.getElementById('skuDriveWorkflowHint');
+let skuDriveActiveWorkflow = 'manufacturing';
+let skuDriveWorkflowSnapshots = { manufacturing: null, replenishment: null };
+
+function skuDriveCaptureWorkflow() {
+    return {
+        ...skuDriveCloneWorkspaceState(skuDriveState),
+        undoStack: skuDriveState.undoStack.slice(),
+        clipboard: skuDriveState.clipboard.map(entry => ({ ...entry })),
+        selectedPrefix: skuDriveState.selectedPrefix,
+        selectedSubgroups: [...skuDriveState.selectedSubgroups],
+        focusedSubgroup: skuDriveState.focusedSubgroup,
+        showAllFiles: skuDriveState.showAllFiles,
+        singleSubgroupMode: skuDriveState.singleSubgroupMode,
+        groupMatchingFiles: skuDriveState.groupMatchingFiles,
+        droppedViewOpen: skuDriveState.droppedViewOpen
+    };
+}
+
+function skuDriveApplyWorkflow(data) {
+    const snapshot = skuDriveCloneWorkspaceState(data);
+    skuDriveState.expandedPdfs = snapshot.expandedPdfs;
+    skuDriveState.movedCopyKeys = new Set(snapshot.movedCopyKeys);
+    skuDriveState.moveBatches = snapshot.moveBatches;
+    skuDriveState.copyCounter = snapshot.copyCounter;
+    skuDriveState.undoStack = Array.isArray(data.undoStack) ? data.undoStack.slice() : [];
+    skuDriveState.clipboard = Array.isArray(data.clipboard) ? data.clipboard.map(entry => ({ ...entry })) : [];
+    skuDriveState.selectedPrefix = data.selectedPrefix || null;
+    skuDriveState.selectedSubgroups = Array.isArray(data.selectedSubgroups) ? data.selectedSubgroups.slice() : [];
+    skuDriveState.focusedSubgroup = data.focusedSubgroup || null;
+    skuDriveState.showAllFiles = !!data.showAllFiles;
+    skuDriveState.singleSubgroupMode = !!data.singleSubgroupMode;
+    skuDriveState.groupMatchingFiles = !!data.groupMatchingFiles;
+    skuDriveState.droppedViewOpen = !!data.droppedViewOpen;
+    skuDriveState.selectedCardIds.clear();
+    skuDriveState.selectedDroppedKeys.clear();
+    skuDriveState.lastSelectedCardId = null;
+    skuDriveState.lastDroppedKey = null;
+    skuDriveEnsureSelectionValid();
+}
+
+function skuDriveUpdateWorkflowTabs() {
+    const replenish = skuDriveActiveWorkflow === 'replenishment';
+    const ready = !!skuDriveWorkflowSnapshots.replenishment;
+    const busy = skuDriveState.actionsBusy || skuDriveState.running;
+    for (const [button, active] of [[skuDriveManufacturingTab, !replenish], [skuDriveReplenishmentTab, replenish]]) {
+        if (!button) continue;
+        button.setAttribute('aria-pressed', String(active));
+        button.classList.toggle('sku-drive-btn-primary', active);
+        button.classList.toggle('sku-drive-btn-quiet', !active);
+        button.disabled = busy || (button === skuDriveReplenishmentTab && !ready);
+    }
+    if (skuDriveStockRefillBtn) skuDriveStockRefillBtn.hidden = !replenish;
+    if (skuDriveWorkflowHint) skuDriveWorkflowHint.textContent = !ready
+        ? 'Process a fresh order batch to initialise both tabs.'
+        : (replenish ? 'Check remaining prints; Stock Refill uses only this tab.' : 'Check finished paintings; prepare manufacturing quantities.');
+}
+
+function skuDriveSwitchWorkflow(workflow) {
+    if (workflow === skuDriveActiveWorkflow || skuDriveState.actionsBusy || skuDriveState.running || !skuDriveWorkflowSnapshots[workflow]) return;
+    skuDriveClosePreview();
+    skuDriveWorkflowSnapshots[skuDriveActiveWorkflow] = skuDriveCaptureWorkflow();
+    skuDriveActiveWorkflow = workflow;
+    skuDriveApplyWorkflow(skuDriveWorkflowSnapshots[workflow]);
+    skuDriveSetActionStatus('');
+    skuDrivePersistViewSettings();
+    renderSkuDriveWorkspace();
+    skuDriveSaveWorkspace();
+    skuDriveStartPrefetch();
+}
+
+function skuDriveInitialiseWorkflows() {
+    skuDriveActiveWorkflow = 'manufacturing';
+    skuDriveWorkflowSnapshots.manufacturing = skuDriveCaptureWorkflow();
+    skuDriveWorkflowSnapshots.replenishment = skuDriveCaptureWorkflow();
+}
+
+function skuDrivePersistedWorkflow(snapshot) {
+    if (!snapshot) return null;
+    const { undoStack, clipboard, ...rest } = snapshot;
+    return rest;
+}
+
+if (skuDriveManufacturingTab) skuDriveManufacturingTab.addEventListener('click', () => skuDriveSwitchWorkflow('manufacturing'));
+if (skuDriveReplenishmentTab) skuDriveReplenishmentTab.addEventListener('click', () => skuDriveSwitchWorkflow('replenishment'));
 const skuDriveActionStatus = document.getElementById('skuDriveActionStatus');
 const skuDriveGroupBrowser = document.getElementById('skuDriveGroupBrowser');
 const skuDrivePrefixRow = document.getElementById('skuDrivePrefixRow');
@@ -10857,7 +10944,8 @@ function updateSkuDriveTopbar() {
     if (skuDriveNameInBtn) skuDriveNameInBtn.disabled = skuDriveState.nameScale >= SKU_DRIVE_MAX_NAME_SCALE;
     if (skuDriveOverlaySlider) skuDriveOverlaySlider.value = String(skuDriveState.overlayCountScale);
     if (skuDriveDownloadMergedBtn) skuDriveDownloadMergedBtn.disabled = skuDriveState.actionsBusy || queueCount === 0;
-    if (skuDriveStockRefillBtn) skuDriveStockRefillBtn.disabled = skuDriveState.actionsBusy || queueCount === 0;
+    if (skuDriveStockRefillBtn) skuDriveStockRefillBtn.disabled = skuDriveState.actionsBusy || skuDriveActiveWorkflow !== 'replenishment' || queueCount === 0;
+    skuDriveUpdateWorkflowTabs();
     if (skuDriveCopyBtn) skuDriveCopyBtn.disabled = skuDriveState.selectedCardIds.size === 0;
     if (skuDrivePasteBtn) skuDrivePasteBtn.disabled = skuDriveState.clipboard.length === 0;
     if (skuDriveFullscreenBtn) skuDriveFullscreenBtn.hidden = !(skuDriveResults && !skuDriveResults.hidden);
@@ -12369,10 +12457,16 @@ function renderSkuDriveWorkspace() {
 }
 
 function skuDriveBuildWorkspaceSnapshot() {
-    if (skuDriveState.expandedPdfs.length === 0 && skuDriveState.missingSkus.length === 0) return null;
+    if (skuDriveState.expandedPdfs.length === 0 && skuDriveState.missingSkus.length === 0 && !skuDriveWorkflowSnapshots.replenishment) return null;
+    skuDriveWorkflowSnapshots[skuDriveActiveWorkflow] = skuDriveCaptureWorkflow();
 
     const snapshot = {
-        version: 1,
+        version: 2,
+        activeWorkflow: skuDriveActiveWorkflow,
+        workflows: {
+            manufacturing: skuDrivePersistedWorkflow(skuDriveWorkflowSnapshots.manufacturing),
+            replenishment: skuDrivePersistedWorkflow(skuDriveWorkflowSnapshots.replenishment)
+        },
         timestamp: Date.now(),
         copies: skuDriveState.expandedPdfs.map(copy => ({
             sku: copy.sku,
@@ -12445,7 +12539,7 @@ function skuDriveRestoreWorkspace() {
 
         const data = JSON.parse(rawWorkspace);
         if (!data || !Array.isArray(data.copies)) return;
-        if (data.copies.length === 0 && (!Array.isArray(data.missingSkus) || data.missingSkus.length === 0)) return;
+        if (data.copies.length === 0 && (!Array.isArray(data.missingSkus) || data.missingSkus.length === 0) && !(data.workflows && data.workflows.replenishment)) return;
 
         skuDriveState.expandedPdfs = data.copies.map(copy => ({
             sku: copy.sku,
@@ -12502,6 +12596,14 @@ function skuDriveRestoreWorkspace() {
         renderSkuDriveMissingSkus();
         if (skuDriveResults) skuDriveResults.hidden = false;
         skuDriveState.undoStack = [];
+        if (data.workflows && data.workflows.manufacturing && data.workflows.replenishment) {
+            skuDriveWorkflowSnapshots = data.workflows;
+            skuDriveActiveWorkflow = data.activeWorkflow === 'replenishment' ? 'replenishment' : 'manufacturing';
+            skuDriveApplyWorkflow(skuDriveWorkflowSnapshots[skuDriveActiveWorkflow]);
+        } else {
+            skuDriveActiveWorkflow = 'manufacturing';
+            skuDriveWorkflowSnapshots = { manufacturing: skuDriveCaptureWorkflow(), replenishment: null };
+        }
         renderSkuDriveWorkspace();
         skuDriveSetStatus(`Restored from ${new Date(Number(data.timestamp) || Date.now()).toLocaleString()}`);
         skuDriveStartPrefetch();
@@ -12645,7 +12747,7 @@ let skuDriveWorkspaceStale = false;
 
 function skuDriveFlushWorkspace() {
     if (skuDriveWorkspaceStale || skuDriveState.running) return;
-    if (skuDriveState.expandedPdfs.length === 0 && skuDriveState.missingSkus.length === 0) return;
+    if (skuDriveState.expandedPdfs.length === 0 && skuDriveState.missingSkus.length === 0 && !skuDriveWorkflowSnapshots.replenishment) return;
     skuDriveSaveWorkspace();
 }
 
@@ -12878,7 +12980,7 @@ async function parseSkuDriveFiles() {
 }
 
 async function runSkuDriveProcess(fromSheet) {
-    if (skuDriveState.running) return;
+    if (skuDriveState.running || skuDriveState.actionsBusy) return;
 
     if (!GOOGLE_SHEETS_CONFIG.webAppUrl) {
         skuDriveSetStatus('Google Sheets is not configured.', true);
@@ -12949,8 +13051,9 @@ async function runSkuDriveProcess(fromSheet) {
         skuDriveState.moveBatches = [];
         skuDriveState.selectedCardIds.clear();
         skuDriveApplyDefaultSelection();
+        skuDriveInitialiseWorkflows();
 
-        skuDriveSetStatus(`Done - ${skuDriveState.expandedPdfs.length} PDF copies ready.`);
+        skuDriveSetStatus(`Done - ${skuDriveState.expandedPdfs.length} PDF copies ready in both tabs.`);
         if (skuDriveResults) skuDriveResults.hidden = false;
         renderSkuDriveWorkspace();
         skuDriveSaveWorkspace();
@@ -13808,7 +13911,7 @@ function stockRefillDownloadBlob(blob, fileName) {
 }
 
 async function runSkuDriveStockRefillZip() {
-    if (skuDriveState.actionsBusy) return;
+    if (skuDriveState.actionsBusy || skuDriveActiveWorkflow !== 'replenishment') return;
     if (skuDriveGetQueueCopies().length === 0) {
         skuDriveSetActionStatus('No PDFs to include.', true);
         return;

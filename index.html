@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>JB Creations - Shipping Label Sorter</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='0.9em' font-size='90'>🏷️</text></svg>">
-    <link rel="stylesheet" href="styles.css?v=3">
+    <link rel="stylesheet" href="styles.css?v=4">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@4/dist/tesseract.min.js"></script>
@@ -738,6 +738,11 @@
                     <div class="sku-drive-missing" id="skuDriveMissingSkus" hidden></div>
 
                     <div class="sku-drive-results" id="skuDriveResults" hidden>
+                        <nav class="sku-drive-workflow-tabs" aria-label="Print on demand workflow">
+                            <button type="button" id="skuDriveManufacturingTab" class="sku-drive-btn sku-drive-btn-primary" aria-pressed="true">Manufacturing (Ha Ya Na)</button>
+                            <button type="button" id="skuDriveReplenishmentTab" class="sku-drive-btn sku-drive-btn-quiet" aria-pressed="false" disabled>Print Replenishment</button>
+                            <span id="skuDriveWorkflowHint" class="sku-drive-workflow-hint" role="status"></span>
+                        </nav>
                         <section class="sku-drive-topbar">
                             <div class="sku-drive-topbar-main">
                                 <div class="sku-drive-topbar-controls">
@@ -770,7 +775,7 @@
                                     <div class="sku-drive-meta" id="skuDriveMeta"></div>
                                     <span class="sku-drive-cache-badge" id="skuDriveCacheBadge" title="PDFs preloaded for instant merged download" hidden></span>
                                     <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveFullscreenBtn" hidden>Full Screen</button>
-                                    <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveStockRefillBtn" title="pinset-1set parts of visible files + totalpinset + STOCK ANALYSIS refill PDFs in one ZIP">Stock Refill ZIP</button>
+                                    <button type="button" class="sku-drive-btn sku-drive-btn-quiet" id="skuDriveStockRefillBtn" hidden title="pinset-1set parts of visible files + totalpinset + STOCK ANALYSIS refill PDFs in one ZIP">Stock Refill ZIP</button>
                                     <button type="button" class="sku-drive-btn sku-drive-btn-primary" id="skuDriveDownloadMergedBtn">Download Merged PDF</button>
                                 </div>
                             </div>
@@ -1193,7 +1198,7 @@ function doGet(e) {
         </div>
     </div>
 
-    <script src="script.js?v=3"></script>
+    <script src="script.js?v=4"></script>
     <script>
         function copyAppsScript() {
             const scriptCode = document.getElementById('appsScriptCode').textContent;
