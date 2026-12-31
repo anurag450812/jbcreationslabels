@@ -10456,8 +10456,12 @@ function skuDriveBuildPodTargets(items, advice) {
         const actual = Number(item.quantity);
         if (!Number.isInteger(actual) || actual <= 0) continue;
         const key = skuDriveNormalizeSkuKey(item.sku);
-        const extra = Math.min(actual, extras.get(key) || 0);
-        targets[key] = { sku: item.sku, actual, extra, manufacturing: actual + extra, replenishment: Math.max(2, actual + extra) };
+        if (!key) continue;
+        // Preserve all units even if multiple rows normalize to the same SKU.
+        const previous = targets[key];
+        const combinedActual = actual + (previous ? previous.actual : 0);
+        const extra = Math.min(combinedActual, extras.get(key) || 0);
+        targets[key] = { sku: previous ? previous.sku : item.sku, actual: combinedActual, extra, manufacturing: combinedActual + extra, replenishment: Math.max(2, combinedActual + extra) };
     }
     return targets;
 }
@@ -11692,6 +11696,7 @@ function skuDriveRecordUndo() {
 }
 
 function skuDriveUndo() {
+    if (skuDriveState.running || skuDriveState.actionsBusy) return;
     const snapshot = skuDriveState.undoStack.pop();
 
     if (!snapshot) {
@@ -11741,6 +11746,7 @@ function skuDriveDeleteSelectedCards() {
 }
 
 function skuDriveDeleteSelection() {
+    if (skuDriveState.running || skuDriveState.actionsBusy) return;
     if (skuDriveState.selectedCardIds.size > 0) {
         skuDriveDeleteSelectedCards();
         return;
@@ -11763,6 +11769,7 @@ function skuDrivePruneDroppedSelection() {
 }
 
 function skuDriveMoveCopiesByKeys(copyKeys) {
+    if (skuDriveState.running || skuDriveState.actionsBusy) return;
     const queueCopies = skuDriveGetQueueCopies();
     const queueKeys = new Set(queueCopies.map(copy => copy.key));
     const uniqueKeys = [...new Set((copyKeys || []).filter(key => queueKeys.has(key)))];
@@ -11807,6 +11814,7 @@ function skuDriveUndoLastMove() {
 }
 
 function skuDriveRestoreDroppedKeys(keys) {
+    if (skuDriveState.running || skuDriveState.actionsBusy) return;
     const restoreKeys = new Set(keys || []);
     if (restoreKeys.size === 0) return;
 
@@ -11822,6 +11830,7 @@ function skuDriveRestoreDroppedKeys(keys) {
 }
 
 function skuDriveDeleteDroppedKeys(keys) {
+    if (skuDriveState.running || skuDriveState.actionsBusy) return;
     const deleteKeys = new Set(keys || []);
     if (deleteKeys.size === 0) return;
 
@@ -12802,7 +12811,7 @@ document.addEventListener('keydown', skuDriveHandleKeydown);
 let skuDriveWorkspaceStale = false;
 
 function skuDriveFlushWorkspace() {
-    if (skuDriveWorkspaceStale || skuDriveState.running) return;
+    if (skuDriveWorkspaceStale || skuDriveState.running || (skuDriveResults && skuDriveResults.hidden)) return;
     if (skuDriveState.expandedPdfs.length === 0 && skuDriveState.missingSkus.length === 0 && !skuDriveWorkflowSnapshots.replenishment) return;
     skuDriveSaveWorkspace();
 }
@@ -13088,7 +13097,10 @@ async function runSkuDriveProcess(fromSheet) {
         if (!sheetResult || !sheetResult.success) {
             throw new Error((sheetResult && sheetResult.message) || 'Sheet update failed');
         }
-        skuDriveState.nonStockSkus = sheetResult.nonStockSkus || [];
+        if (!Array.isArray(sheetResult.nonStockSkus) || sheetResult.nonStockSkus.some(item => !item || !String(item.sku || '').trim() || !Number.isInteger(Number(item.quantity)) || Number(item.quantity) <= 0)) {
+            throw new Error('The sheet returned an invalid POD list. Retry the same order batch; no manufacturing list was generated.');
+        }
+        skuDriveState.nonStockSkus = sheetResult.nonStockSkus;
         const nextPodTargets = skuDriveBuildPodTargets(skuDriveState.nonStockSkus, sheetResult.podBuffer);
 
         skuDriveSetStatus('Listing Drive PDFs...');

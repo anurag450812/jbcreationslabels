@@ -2549,10 +2549,16 @@ function handleGetStockAnalysisPrints(data) {
       });
     }
 
+    var rawPrintValues = values.length > 1 ? sheet.getRange(2, printsIdx + 1, values.length - 1, 1).getValues() : [];
     var rows = [];
     for (var r = 1; r < values.length; r++) {
       var sku = String(values[r][skuIdx] || '').trim();
-      var prints = String(values[r][printsIdx] || '').trim();
+      var rawPrint = rawPrintValues[r-1] && rawPrintValues[r-1][0];
+      // Use the exact number, not its rounded display: 25.25 needs 50 sets,
+      // while -0.25 is a surplus and must not become a zero/25-set request.
+      var prints = typeof rawPrint === 'number' && isFinite(rawPrint)
+        ? String(rawPrint < 0 ? Math.floor(rawPrint) : Math.ceil(rawPrint))
+        : String(values[r][printsIdx] || '').trim();
       if (!sku && !prints) continue;
       rows.push({ row: r + 1, sku: sku, prints: prints });
     }
