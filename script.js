@@ -10438,6 +10438,8 @@ const skuDriveStockRefillBtn = document.getElementById('skuDriveStockRefillBtn')
 const skuDriveManufacturingTab = document.getElementById('skuDriveManufacturingTab');
 const skuDriveReplenishmentTab = document.getElementById('skuDriveReplenishmentTab');
 const skuDriveWorkflowHint = document.getElementById('skuDriveWorkflowHint');
+// Temporary operator decision: keep manufacturing buffers, pause the second tab.
+const SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED = false;
 let skuDriveActiveWorkflow = 'manufacturing';
 let skuDrivePodTargets = null;
 
@@ -10519,19 +10521,22 @@ function skuDriveUpdateWorkflowTabs() {
         button.setAttribute('aria-pressed', String(active));
         button.classList.toggle('sku-drive-btn-primary', active);
         button.classList.toggle('sku-drive-btn-quiet', !active);
-        button.disabled = busy || (button === skuDriveReplenishmentTab && !ready);
+        button.disabled = busy || (button === skuDriveReplenishmentTab && (!SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED || !ready));
     }
-    if (skuDriveStockRefillBtn) skuDriveStockRefillBtn.hidden = !replenish;
+    if (skuDriveStockRefillBtn) skuDriveStockRefillBtn.hidden = SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED ? !replenish : replenish;
     for (const button of [skuDriveCopyBtn, skuDrivePasteBtn]) {
-        if (button) button.hidden = !!skuDrivePodTargets;
+        if (button) button.hidden = SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED && !!skuDrivePodTargets;
     }
-    if (skuDriveWorkflowHint) skuDriveWorkflowHint.textContent = !ready
+    if (skuDriveWorkflowHint) skuDriveWorkflowHint.textContent = !SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED
+        ? 'Print Replenishment paused. Use Manufacturing and Stock Refill as usual.'
+        : !ready
         ? 'Process a fresh order batch to initialise both tabs.'
         : (replenish ? 'Check remaining prints; Stock Refill uses only this tab.' : 'Check finished paintings; prepare manufacturing quantities.')
             + (skuDrivePodTargets ? ' Fixed quantities — no doubling needed.' : '');
 }
 
 function skuDriveSwitchWorkflow(workflow) {
+    if (workflow === 'replenishment' && !SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED) return;
     if (workflow === skuDriveActiveWorkflow || skuDriveState.actionsBusy || skuDriveState.running || !skuDriveWorkflowSnapshots[workflow]) return;
     skuDriveClosePreview();
     skuDriveWorkflowSnapshots[skuDriveActiveWorkflow] = skuDriveCaptureWorkflow();
@@ -10990,7 +10995,7 @@ function updateSkuDriveTopbar() {
     if (skuDriveNameInBtn) skuDriveNameInBtn.disabled = skuDriveState.nameScale >= SKU_DRIVE_MAX_NAME_SCALE;
     if (skuDriveOverlaySlider) skuDriveOverlaySlider.value = String(skuDriveState.overlayCountScale);
     if (skuDriveDownloadMergedBtn) skuDriveDownloadMergedBtn.disabled = skuDriveState.actionsBusy || queueCount === 0;
-    if (skuDriveStockRefillBtn) skuDriveStockRefillBtn.disabled = skuDriveState.actionsBusy || skuDriveActiveWorkflow !== 'replenishment';
+    if (skuDriveStockRefillBtn) skuDriveStockRefillBtn.disabled = skuDriveState.actionsBusy || skuDriveState.running || skuDriveActiveWorkflow !== (SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED ? 'replenishment' : 'manufacturing');
     skuDriveUpdateWorkflowTabs();
     if (skuDriveCopyBtn) skuDriveCopyBtn.disabled = skuDriveState.selectedCardIds.size === 0;
     if (skuDrivePasteBtn) skuDrivePasteBtn.disabled = skuDriveState.clipboard.length === 0;
@@ -12144,7 +12149,7 @@ function skuDriveGetSelectedCards() {
 }
 
 function skuDriveCopySelectedCards() {
-    if (skuDrivePodTargets) { skuDriveSetActionStatus('Automatic quantities: use Undo to restore removed items.'); return; }
+    if (SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED && skuDrivePodTargets) { skuDriveSetActionStatus('Automatic quantities: use Undo to restore removed items.'); return; }
     const selectedCards = skuDriveGetSelectedCards();
 
     if (selectedCards.length === 0) {
@@ -12167,7 +12172,8 @@ function skuDriveCopySelectedCards() {
 }
 
 function skuDrivePasteClipboard() {
-    if (skuDrivePodTargets) { skuDriveSetActionStatus('Automatic quantities: doubling is not needed.'); return; }
+    if (skuDriveState.actionsBusy || skuDriveState.running) return;
+    if (SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED && skuDrivePodTargets) { skuDriveSetActionStatus('Automatic quantities: doubling is not needed.'); return; }
     const entries = skuDriveState.clipboard;
 
     if (!entries || entries.length === 0) {
@@ -12662,7 +12668,7 @@ function skuDriveRestoreWorkspace() {
         skuDriveState.undoStack = [];
         if (data.workflows && data.workflows.manufacturing && data.workflows.replenishment) {
             skuDriveWorkflowSnapshots = data.workflows;
-            skuDriveActiveWorkflow = data.activeWorkflow === 'replenishment' ? 'replenishment' : 'manufacturing';
+            skuDriveActiveWorkflow = SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED && data.activeWorkflow === 'replenishment' ? 'replenishment' : 'manufacturing';
             skuDriveApplyWorkflow(skuDriveWorkflowSnapshots[skuDriveActiveWorkflow]);
             renderSkuDriveMissingSkus();
         } else {
@@ -13127,7 +13133,7 @@ async function runSkuDriveProcess(fromSheet) {
         const pCount = skuDriveWorkflowSnapshots.replenishment.expandedPdfs.length;
         const historyNote = sheetResult.podBuffer && sheetResult.podBuffer.complete === true
             ? '' : ' Four-day history unavailable/incomplete: no manufacturing buffers added.';
-        skuDriveSetStatus(`Done - Manufacturing: ${mCount} PDFs; Print Replenishment: ${pCount} PDFs.` + historyNote);
+        skuDriveSetStatus((SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED ? `Done - Manufacturing: ${mCount} PDFs; Print Replenishment: ${pCount} PDFs.` : `Done - Manufacturing: ${mCount} PDFs ready.`) + historyNote);
         if (skuDriveResults) skuDriveResults.hidden = false;
         renderSkuDriveWorkspace();
         skuDriveSaveWorkspace();
@@ -13985,7 +13991,7 @@ function stockRefillDownloadBlob(blob, fileName) {
 }
 
 async function runSkuDriveStockRefillZip() {
-    if (skuDriveState.actionsBusy || skuDriveActiveWorkflow !== 'replenishment') return;
+    if (skuDriveState.actionsBusy || skuDriveState.running || skuDriveActiveWorkflow !== (SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED ? 'replenishment' : 'manufacturing')) return;
     const defaultTitle = 'pinset-1set parts of visible files + totalpinset + STOCK ANALYSIS refill PDFs in one ZIP';
     skuDriveSetActionsBusy(true);
     skuDriveSetActionStatus('Building merged PDF...');

@@ -740,7 +740,7 @@
                     <div class="sku-drive-results" id="skuDriveResults" hidden>
                         <nav class="sku-drive-workflow-tabs" aria-label="Print on demand workflow">
                             <button type="button" id="skuDriveManufacturingTab" class="sku-drive-btn sku-drive-btn-primary" aria-pressed="true">Manufacturing (Ha Ya Na)</button>
-                            <button type="button" id="skuDriveReplenishmentTab" class="sku-drive-btn sku-drive-btn-quiet" aria-pressed="false" disabled>Print Replenishment</button>
+                            <button type="button" id="skuDriveReplenishmentTab" class="sku-drive-btn sku-drive-btn-quiet" aria-pressed="false" title="Temporarily paused" disabled>Print Replenishment (Paused)</button>
                             <span id="skuDriveWorkflowHint" class="sku-drive-workflow-hint" role="status"></span>
                         </nav>
                         <section class="sku-drive-topbar">
@@ -1198,7 +1198,7 @@ function doGet(e) {
         </div>
     </div>
 
-    <script src="script.js?v=6"></script>
+    <script src="script.js?v=7"></script>
     <script>
         function copyAppsScript() {
             const scriptCode = document.getElementById('appsScriptCode').textContent;
