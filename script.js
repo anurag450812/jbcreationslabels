@@ -10443,6 +10443,13 @@ const SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED = true;
 let skuDriveActiveWorkflow = 'manufacturing';
 let skuDrivePodTargets = null;
 let skuDrivePodTargetPolicy = 2;
+let skuDrivePodHistoryNote = '';
+
+function skuDriveHistoryNote(advice) {
+    if (!advice || advice.complete !== true) return ' Four-day history unavailable/incomplete: no manufacturing buffers added.';
+    const dates = Array.isArray(advice.fallbackDates) ? advice.fallbackDates.filter(d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) : [];
+    return dates.length ? ' Using verified daily POD order snapshots for ' + dates.join(', ') + '; FBF history is still pending.' : '';
+}
 
 // Plans are calculated from unmodified STOCK ANALYSIS POD order quantities.
 // Backend may advise a maximum of two extras; incomplete history fails closed.
@@ -10537,7 +10544,7 @@ function skuDriveUpdateWorkflowTabs() {
         ? 'Process a fresh order batch to initialise both tabs.'
         : (replenish ? 'Check remaining prints; Stock Refill uses only this tab.' : 'Check finished paintings; prepare manufacturing quantities.')
             + (skuDrivePodTargets ? ' Fixed quantities — no doubling needed.' : '')
-            + (skuDrivePodTargetPolicy !== 2 ? ' Saved batch retains its original quantities; revised rule applies to the next batch.' : '');
+            + (skuDrivePodTargetPolicy !== 2 ? ' Saved batch retains its original quantities; revised rule applies to the next batch.' : '') + skuDrivePodHistoryNote;
 }
 
 function skuDriveSwitchWorkflow(workflow) {
@@ -12537,6 +12544,7 @@ function skuDriveBuildWorkspaceSnapshot() {
         version: 3,
         podTargets: skuDrivePodTargets,
         podTargetPolicy: skuDrivePodTargetPolicy,
+        podHistoryNote: skuDrivePodHistoryNote,
         activeWorkflow: skuDriveActiveWorkflow,
         workflows: {
             manufacturing: skuDrivePersistedWorkflow(skuDriveWorkflowSnapshots.manufacturing),
@@ -12616,6 +12624,7 @@ function skuDriveRestoreWorkspace() {
         if (!data || !Array.isArray(data.copies)) return;
         skuDrivePodTargets = data.podTargets && typeof data.podTargets === 'object' ? data.podTargets : null;
         skuDrivePodTargetPolicy = Number(data.podTargetPolicy) || 1;
+        skuDrivePodHistoryNote = typeof data.podHistoryNote === 'string' ? data.podHistoryNote : '';
         if (data.copies.length === 0 && (!Array.isArray(data.missingSkus) || data.missingSkus.length === 0) && !(data.workflows && data.workflows.replenishment)) return;
 
         skuDriveState.expandedPdfs = data.copies.map(copy => ({
@@ -13129,6 +13138,7 @@ async function runSkuDriveProcess(fromSheet) {
 
         skuDrivePodTargets = nextPodTargets;
         skuDrivePodTargetPolicy = 2;
+        skuDrivePodHistoryNote = skuDriveHistoryNote(sheetResult.podBuffer);
         matchSkuDrivePdfs(skuDrivePodItems(skuDrivePodTargets, 'manufacturing'));
 
         skuDriveState.movedCopyKeys.clear();
@@ -13139,8 +13149,7 @@ async function runSkuDriveProcess(fromSheet) {
         renderSkuDriveMissingSkus();
         const mCount = skuDriveWorkflowSnapshots.manufacturing.expandedPdfs.length;
         const pCount = skuDriveWorkflowSnapshots.replenishment.expandedPdfs.length;
-        const historyNote = sheetResult.podBuffer && sheetResult.podBuffer.complete === true
-            ? '' : ' Four-day history unavailable/incomplete: no manufacturing buffers added.';
+        const historyNote = skuDrivePodHistoryNote;
         skuDriveSetStatus((SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED ? `Done - Manufacturing: ${mCount} PDFs; Print Replenishment: ${pCount} PDFs.` : `Done - Manufacturing: ${mCount} PDFs ready.`) + historyNote);
         if (skuDriveResults) skuDriveResults.hidden = false;
         renderSkuDriveWorkspace();
