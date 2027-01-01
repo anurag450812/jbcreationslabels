@@ -10438,10 +10438,11 @@ const skuDriveStockRefillBtn = document.getElementById('skuDriveStockRefillBtn')
 const skuDriveManufacturingTab = document.getElementById('skuDriveManufacturingTab');
 const skuDriveReplenishmentTab = document.getElementById('skuDriveReplenishmentTab');
 const skuDriveWorkflowHint = document.getElementById('skuDriveWorkflowHint');
-// Temporary operator decision: keep manufacturing buffers, pause the second tab.
-const SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED = false;
+// Two independent workflows, approved 1 January.
+const SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED = true;
 let skuDriveActiveWorkflow = 'manufacturing';
 let skuDrivePodTargets = null;
+let skuDrivePodTargetPolicy = 2;
 
 // Plans are calculated from unmodified STOCK ANALYSIS POD order quantities.
 // Backend may advise a maximum of two extras; incomplete history fails closed.
@@ -10462,7 +10463,10 @@ function skuDriveBuildPodTargets(items, advice) {
         // Preserve all units even if multiple rows normalize to the same SKU.
         const previous = targets[key];
         const combinedActual = actual + (previous ? previous.actual : 0);
-        const extra = Math.min(combinedActual, extras.get(key) || 0);
+        const advisedExtra = extras.get(key) || 0;
+        // A one-per-day tier targets two total without reducing actual demand.
+        // The existing two-extra tier stays unchanged.
+        const extra = advisedExtra === 1 ? Math.min(combinedActual, Math.max(0, 2 - combinedActual)) : Math.min(combinedActual, advisedExtra);
         targets[key] = { sku: previous ? previous.sku : item.sku, actual: combinedActual, extra, manufacturing: combinedActual + extra, replenishment: Math.max(2, combinedActual + extra) };
     }
     return targets;
@@ -10532,7 +10536,8 @@ function skuDriveUpdateWorkflowTabs() {
         : !ready
         ? 'Process a fresh order batch to initialise both tabs.'
         : (replenish ? 'Check remaining prints; Stock Refill uses only this tab.' : 'Check finished paintings; prepare manufacturing quantities.')
-            + (skuDrivePodTargets ? ' Fixed quantities — no doubling needed.' : '');
+            + (skuDrivePodTargets ? ' Fixed quantities — no doubling needed.' : '')
+            + (skuDrivePodTargetPolicy !== 2 ? ' Saved batch retains its original quantities; revised rule applies to the next batch.' : '');
 }
 
 function skuDriveSwitchWorkflow(workflow) {
@@ -12531,6 +12536,7 @@ function skuDriveBuildWorkspaceSnapshot() {
     const snapshot = {
         version: 3,
         podTargets: skuDrivePodTargets,
+        podTargetPolicy: skuDrivePodTargetPolicy,
         activeWorkflow: skuDriveActiveWorkflow,
         workflows: {
             manufacturing: skuDrivePersistedWorkflow(skuDriveWorkflowSnapshots.manufacturing),
@@ -12609,6 +12615,7 @@ function skuDriveRestoreWorkspace() {
         const data = JSON.parse(rawWorkspace);
         if (!data || !Array.isArray(data.copies)) return;
         skuDrivePodTargets = data.podTargets && typeof data.podTargets === 'object' ? data.podTargets : null;
+        skuDrivePodTargetPolicy = Number(data.podTargetPolicy) || 1;
         if (data.copies.length === 0 && (!Array.isArray(data.missingSkus) || data.missingSkus.length === 0) && !(data.workflows && data.workflows.replenishment)) return;
 
         skuDriveState.expandedPdfs = data.copies.map(copy => ({
@@ -13121,6 +13128,7 @@ async function runSkuDriveProcess(fromSheet) {
         skuDriveRememberFileSizes(skuDriveState.drivePdfs);
 
         skuDrivePodTargets = nextPodTargets;
+        skuDrivePodTargetPolicy = 2;
         matchSkuDrivePdfs(skuDrivePodItems(skuDrivePodTargets, 'manufacturing'));
 
         skuDriveState.movedCopyKeys.clear();
