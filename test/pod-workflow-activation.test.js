@@ -46,10 +46,39 @@ assert.deepEqual([...ctx.skuDriveState.movedCopyKeys],['jb-hr28:0']);
 assert.equal(ctx.skuDriveStockRefillBtn.hidden,false);
 run("skuDrivePodTargetPolicy=1;skuDriveUpdateWorkflowTabs()");
 assert.match(ctx.skuDriveWorkflowHint.textContent,/Saved batch retains/);
-assert.match(html,/script.js\?v=9/); assert.doesNotMatch(html,/Print Replenishment \(Paused\)/);
+assert.match(html,/script.js\?v=10/); assert.doesNotMatch(html,/Print Replenishment \(Paused\)/);
 assert.match(src,/skuDriveActiveWorkflow !== \(SKU_DRIVE_PRINT_REPLENISHMENT_ENABLED \? 'replenishment' : 'manufacturing'\)/);
 assert.match(src,/podTargetPolicy: skuDrivePodTargetPolicy/);
 assert.match(run("skuDriveHistoryNote({complete:true,historyComplete:false,fallbackDates:['2027-01-01']})"),/FBF history is still pending/);
 assert.match(run("skuDriveHistoryNote({complete:false,fallbackDates:[]})"),/no manufacturing buffers added/);
 assert.equal(run("skuDriveHistoryNote({complete:true,historyComplete:true,fallbackDates:[]})"),'');
 console.log('PASS: 10 quantity cases, actual-demand floor, prior backend safeguards, independent tab deletion state, only replenishment exports, no manual doubling, saved-batch warning.');
+
+// JB-FR only, including case aliases and isolated one-order batches.
+for (const [sku, actual, advised, expectM, expectP] of [
+ ['jb-fr-hr54',1,2,1,1], ['JB-FR-HR55',2,2,2,2], ['jb-fr-hr56',4,1,4,4],
+ ['jb-fr-hr57',1,0,1,1], ['jb-3fr-hr54',1,2,2,2], ['jb-4fr-hr54',1,0,1,2],
+ ['jb-bd98',2,2,4,4]
+]) {
+ ctx.frSku=sku;ctx.frActual=actual;ctx.frAdvised=advised;
+ const t=run("Object.values(skuDriveBuildPodTargets([{sku:frSku,quantity:frActual}],{version:1,complete:true,extras:[{sku:frSku,extra:frAdvised}]}))[0]");
+ assert.deepEqual([t.actual,t.manufacturing,t.replenishment],[actual,expectM,expectP],sku);
+}
+const duplicate=run("skuDriveBuildPodTargets([{sku:'jb-fr-hr54',quantity:1},{sku:'JB-FR-HR54',quantity:2}],{version:1,complete:false})['fr-hr54']");
+assert.deepEqual([duplicate.actual,duplicate.manufacturing,duplicate.replenishment],[3,3,3]);
+const fr='jb-fr-hr54', other='jb-bd98';
+const cp=(sku,key)=>({sku,key});
+const snap=(copies,moved=[])=>({expandedPdfs:copies,movedCopyKeys:moved,moveBatches:moved.length?[{keys:moved,labels:[fr]}]:[],missingSkus:[]});
+const data={activeWorkflow:'manufacturing',podTargets:{'fr-hr54':{sku:fr,actual:2,extra:2,manufacturing:4,replenishment:4},bd98:{sku:other,actual:2,extra:2,manufacturing:4,replenishment:4}},workflows:{
+ manufacturing:snap([cp(fr,'fm1'),cp(fr,'fm2'),cp(fr,'fm3'),cp(other,'bm1')],['fm1']),
+ replenishment:snap([cp(fr,'fp1'),cp(fr,'fp2'),cp(fr,'fp3'),cp(fr,'fp4'),cp(other,'bp1')],['fp1'])
+}};
+ctx.savedFr=data;
+assert.equal(run('skuDriveCorrectSavedFrTargets(savedFr)'),true);
+assert.deepEqual(Array.from(data.workflows.manufacturing.expandedPdfs,x=>x.key),['fm1','bm1']);
+assert.deepEqual(Array.from(data.workflows.replenishment.expandedPdfs,x=>x.key),['fp1','fp2','bp1']);
+assert.deepEqual(Array.from(data.workflows.manufacturing.movedCopyKeys),['fm1']);
+assert.equal(data.podTargets['fr-hr54'].extra,0);
+assert.equal(data.podTargets.bd98.replenishment,4);
+assert.equal(run('skuDriveCorrectSavedFrTargets(savedFr)'),false,'idempotent');
+console.log('PASS: JB-FR actual-only, case aliases, other families unchanged, saved-batch staff progress preserved.');

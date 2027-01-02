@@ -10451,6 +10451,11 @@ function skuDriveHistoryNote(advice) {
     return dates.length ? ' Using verified daily POD order snapshots for ' + dates.join(', ') + '; FBF history is still pending.' : '';
 }
 
+// A JB-FR PDF represents the complete two-painting set, not a single painting.
+function skuDriveIsFrSet(sku) {
+    return /^jb-fr-/i.test(String(sku || '').replace(/\s+/g, ''));
+}
+
 // Plans are calculated from unmodified STOCK ANALYSIS POD order quantities.
 // Backend may advise a maximum of two extras; incomplete history fails closed.
 function skuDriveBuildPodTargets(items, advice) {
@@ -10473,10 +10478,54 @@ function skuDriveBuildPodTargets(items, advice) {
         const advisedExtra = extras.get(key) || 0;
         // A one-per-day tier targets two total without reducing actual demand.
         // The existing two-extra tier stays unchanged.
-        const extra = advisedExtra === 1 ? Math.min(combinedActual, Math.max(0, 2 - combinedActual)) : Math.min(combinedActual, advisedExtra);
-        targets[key] = { sku: previous ? previous.sku : item.sku, actual: combinedActual, extra, manufacturing: combinedActual + extra, replenishment: Math.max(2, combinedActual + extra) };
+        const sku = previous ? previous.sku : item.sku;
+        const frSet = skuDriveIsFrSet(sku) || skuDriveIsFrSet(item.sku);
+        const extra = frSet ? 0 : advisedExtra === 1 ? Math.min(combinedActual, Math.max(0, 2 - combinedActual)) : Math.min(combinedActual, advisedExtra);
+        targets[key] = { sku, actual: combinedActual, extra, manufacturing: combinedActual + extra, replenishment: frSet ? combinedActual : Math.max(2, combinedActual + extra) };
     }
     return targets;
+}
+
+// Remove only the known automatic surplus from saved two-tab batches.
+// Preserve prior staff deletions/moves; never rebuild or write orders.
+function skuDriveCorrectSavedFrTargets(data) {
+    if (!data || !data.podTargets || !data.workflows ||
+        !data.workflows.manufacturing || !data.workflows.replenishment) return false;
+    let changed = false;
+    for (const [key, plan] of Object.entries(data.podTargets)) {
+        if (!plan || !skuDriveIsFrSet(plan.sku) || !Number.isInteger(plan.actual) || plan.actual < 1) continue;
+        for (const workflow of ['manufacturing', 'replenishment']) {
+            const surplus = Number(plan[workflow]) - plan.actual;
+            if (!Number.isInteger(surplus) || surplus <= 0) continue;
+            const snapshot = data.workflows[workflow];
+            if (!Array.isArray(snapshot.expandedPdfs)) continue;
+            const matches = copy => skuDriveNormalizeSkuKey(copy.sku) === key;
+            const copies = snapshot.expandedPdfs.filter(matches);
+            const moved = new Set(snapshot.movedCopyKeys || []);
+            const removable = [...copies.filter(c => !moved.has(c.key)).reverse(), ...copies.filter(c => moved.has(c.key)).reverse()];
+            const removed = new Set(removable.slice(0, surplus).map(c => c.key));
+            snapshot.expandedPdfs = snapshot.expandedPdfs.filter(c => !removed.has(c.key));
+            snapshot.movedCopyKeys = [...moved].filter(k => !removed.has(k));
+            snapshot.moveBatches = (snapshot.moveBatches || []).map(b => ({ ...b, keys: b.keys.filter(k => !removed.has(k)) })).filter(b => b.keys.length);
+            if (Array.isArray(snapshot.missingSkus) && !copies.length) {
+                snapshot.missingSkus = snapshot.missingSkus.flatMap(item => {
+                    if (!matches(item)) return [item];
+                    const quantity = Math.max(0, Number(item.quantity) - surplus);
+                    return quantity > 0 ? [{ ...item, quantity }] : [];
+                });
+            }
+            plan[workflow] = plan.actual;
+            changed = true;
+        }
+        if (plan.manufacturing === plan.actual && plan.replenishment === plan.actual) plan.extra = 0;
+    }
+    if (changed) {
+        const active = data.workflows[data.activeWorkflow === 'replenishment' ? 'replenishment' : 'manufacturing'];
+        data.copies = active.expandedPdfs;
+        data.droppedKeys = active.movedCopyKeys;
+        data.missingSkus = active.missingSkus;
+    }
+    return changed;
 }
 
 function skuDrivePodItems(targets, workflow) {
@@ -10543,7 +10592,7 @@ function skuDriveUpdateWorkflowTabs() {
         : !ready
         ? 'Process a fresh order batch to initialise both tabs.'
         : (replenish ? 'Check remaining prints; Stock Refill uses only this tab.' : 'Check finished paintings; prepare manufacturing quantities.')
-            + (skuDrivePodTargets ? ' Fixed quantities — no doubling needed.' : '')
+            + (skuDrivePodTargets ? ' Fixed quantities — no doubling needed. JB-FR: actual sets only.' : '')
             + (skuDrivePodTargetPolicy !== 2 ? ' Saved batch retains its original quantities; revised rule applies to the next batch.' : '') + skuDrivePodHistoryNote;
 }
 
@@ -12622,6 +12671,7 @@ function skuDriveRestoreWorkspace() {
 
         const data = JSON.parse(rawWorkspace);
         if (!data || !Array.isArray(data.copies)) return;
+        const correctedFrTargets = skuDriveCorrectSavedFrTargets(data);
         skuDrivePodTargets = data.podTargets && typeof data.podTargets === 'object' ? data.podTargets : null;
         skuDrivePodTargetPolicy = Number(data.podTargetPolicy) || 1;
         skuDrivePodHistoryNote = typeof data.podHistoryNote === 'string' ? data.podHistoryNote : '';
@@ -12692,7 +12742,8 @@ function skuDriveRestoreWorkspace() {
             skuDriveWorkflowSnapshots = { manufacturing: skuDriveCaptureWorkflow(), replenishment: null };
         }
         renderSkuDriveWorkspace();
-        skuDriveSetStatus(`Restored from ${new Date(Number(data.timestamp) || Date.now()).toLocaleString()}`);
+        skuDriveSetStatus(`Restored from ${new Date(Number(data.timestamp) || Date.now()).toLocaleString()}` + (correctedFrTargets ? ' - JB-FR automatic extras removed.' : ''));
+        if (correctedFrTargets) skuDriveSaveWorkspace();
         skuDriveStartPrefetch();
     } catch (error) {
         console.warn('Could not restore SKU Drive workspace:', error);
